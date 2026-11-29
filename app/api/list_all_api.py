@@ -1,3 +1,4 @@
+from app.config.collections import CLASSES_COLLECTION
 from flask import Blueprint, jsonify, current_app
 
 list_all_bp = Blueprint("list_all", __name__)
@@ -25,7 +26,7 @@ def list_all():
         description: Lỗi server
     """
     try:
-        collection = current_app.db["ly_courses"]
+        collection = current_app.db[CLASSES_COLLECTION]
         all_docs = list(collection.find())
         result = []
 

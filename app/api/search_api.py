@@ -1,3 +1,4 @@
+from app.config.collections import CLASSES_COLLECTION
 from flask import Blueprint, request, jsonify, current_app
 import re
 
@@ -56,7 +57,7 @@ def search_recommend():
         # Regex pattern để tìm gần đúng (case-insensitive)
         pattern = re.compile(f".*{re.escape(query_text)}.*", re.IGNORECASE)
 
-        collection = current_app.db["ly_courses"]
+        collection = current_app.db[CLASSES_COLLECTION]
 
 
         query = {

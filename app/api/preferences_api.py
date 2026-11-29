@@ -1,3 +1,4 @@
+from app.config.collections import CLASSES_COLLECTION
 from flask import Blueprint, current_app, jsonify, request
 
 from app.scheduling.normalize import normalize_document
@@ -144,7 +145,7 @@ def validate_preferences():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
-    candidates, warnings = _load_candidates(current_app.db["ly_courses"], courses)
+    candidates, warnings = _load_candidates(current_app.db[CLASSES_COLLECTION], courses)
     try:
         result = normalize_document(data["preferences"], [course["name"] for course in courses], candidates,
                                     data.get("review_stats"))

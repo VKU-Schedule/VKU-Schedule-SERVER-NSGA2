@@ -4,6 +4,7 @@ Request / response: docs/specs/json_v2/design.md mục 10. API v1 (`/api/schedul
 """
 import math
 
+from app.config.collections import CLASSES_COLLECTION
 from flask import Blueprint, current_app, jsonify, request
 
 from app.api.preferences_api import _parse_courses
@@ -113,7 +114,7 @@ def _solve(data, with_pinned):
     except ValueError as exc:
         return {"error": str(exc)}, 400
 
-    candidates, warnings, labels = _load_classes(current_app.db["ly_courses"], courses)
+    candidates, warnings, labels = _load_classes(current_app.db[CLASSES_COLLECTION], courses)
     try:
         pinned = _parse_pinned(data.get("pinned"), courses, labels) if with_pinned else {}
         document = normalize_document(data["preferences"], list(candidates), candidates, data.get("review_stats"))

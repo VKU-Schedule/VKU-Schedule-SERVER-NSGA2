@@ -1,6 +1,7 @@
 from collections import defaultdict
 from typing import Dict, List
 
+from app.config.collections import CLASSES_COLLECTION
 from flask import Blueprint, request, jsonify, current_app
 
 from app.model.Class_Info import ClassInfo
@@ -19,7 +20,7 @@ schedule_bp = Blueprint("schedule", __name__)
 #     if not queries:
 #         return jsonify({"error": "Missing queries"}), 400
 #
-#     collection = current_app.db["ly_courses"]
+#     collection = current_app.db[CLASSES_COLLECTION]
 #     model = current_app.model
 #
 #     courses_data = {}
@@ -123,7 +124,7 @@ def schedule():
     if not prompt:
         return jsonify({"error": "Missing prompt"}), 400
 
-    collection = current_app.db["ly_courses"]
+    collection = current_app.db[CLASSES_COLLECTION]
 
     # Debug: In ra một vài tên môn học có trong database
     sample_courses = list(collection.find({}, {"course_name": 1, "sub_topic": 1}).limit(10))
@@ -201,7 +202,7 @@ def reschedule():
     if not failed_classes:
         return jsonify({"error": "Missing failed_classes"}), 400
 
-    collection = current_app.db["ly_courses"]
+    collection = current_app.db[CLASSES_COLLECTION]
     courses_data: Dict[str, List[ClassInfo]] = defaultdict(list)
 
     # Lấy tất cả các lớp của các môn bị fail
