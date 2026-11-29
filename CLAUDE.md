@@ -52,13 +52,13 @@ uv pip install --python .venv/bin/python -r requirements-research.txt
 
 - The root `requirements.txt` is an older pip freeze (torch/CUDA). Use `app/requirements.txt`.
 - Port mismatch: `app/main.py` binds 5001, but the Dockerfile and compose file expose 8001. As written, the container won't answer on 8001 until the two agree.
-- Tests exist only for `app/scheduling/`, the validate endpoint and the v2 schedule endpoints (`tests/scheduling/`). No linter or formatter is configured.
+- Tests exist only for `app/scheduling/`, the validate endpoint, the v2 schedule endpoints (`tests/scheduling/`) and the class import sync (`tests/sync/`). No linter or formatter is configured.
 - `app/constant/constant_input_test.py` imports `sympy`, so tests must not import it (sympy is not in `requirements-dev.txt`).
-- `database/embedding/embedding_data.py` re-imports `data/input/Final_Dataset.xlsx` into Mongo. It **wipes `ly_courses` first** (`delete_many({})`), uses a relative path to the xlsx (run it from `database/embedding/`), and needs the repo root on `PYTHONPATH`.
+- `database/embedding/embedding_data.py` re-imports `data/input/Final_Dataset.xlsx` into Mongo. It **wipes `ly_courses` first** (`delete_many({})`), uses a relative path to the xlsx (run it from `database/embedding/`), and needs the repo root on `PYTHONPATH`. The normal path is now the admin import, which replaces the collection through `POST /internal/classes/import` (see `docs/class-sync.md`).
 
 ## Environment
 
-`.env` (gitignored) must set `MONGO_URI`. The DB is `university_db` and the collection is `ly_courses`, both hard-coded in the API modules. When the app starts it connects to Mongo and loads the `all-MiniLM-L6-v2` SentenceTransformer onto `app.db` / `app.model`. Today the model is only used by the commented-out vector-search code in `schedule_api.py`.
+`.env` (gitignored) must set `MONGO_URI`. The DB is `university_db` (hard-coded). The collection is `ly_courses` unless `CLASSES_COLLECTION` is set (`app/config/collections.py`); point it at a throwaway name to test imports without touching real data. When the app starts it connects to Mongo and loads the `all-MiniLM-L6-v2` SentenceTransformer onto `app.db` / `app.model`. Today the model is only used by the commented-out vector-search code in `schedule_api.py`.
 
 ## Architecture
 
@@ -69,6 +69,7 @@ uv pip install --python .venv/bin/python -r requirements-research.txt
     - `POST /schedule`: each query is `"course_name @ sub_topic"`, and `@ sub_topic` is optional. Every query becomes an exact-match Mongo find, and the matching docs become `ClassInfo` objects grouped by course.
     - `POST /reschedule`: loads every class of `course_names`, then pins each non-failed course in `selected_classes` to its single chosen class, so NSGA-II only re-picks the failed courses.
   - `list_all_api.py`: debug dump of the whole collection.
+  - `internal_api.py` (mounted at `/internal`, not routed by the gateway): `POST /internal/classes/import` replaces the whole class collection with the rows User Service just imported (`app/service/class_sync.py`: field mapping, embeddings, staging collection + atomic rename; an empty list → 400). Mapping and failure handling: `docs/class-sync.md`. Tests: `tests/sync/`.
 - `app/model/Class_Info.py`: the `ClassInfo` dataclass. Mongo fields are English (`course_name`, `class_index`, `day`, `periods`, `area`, `room`, ...), mapped from the Vietnamese Excel columns in `embedding_data.py`.
 - `app/service/constraints_service.py`: the optimizer.
   - **Encoding:** an individual is a list of ints, one gene per course. Each gene is the index of the chosen class in that course's list.
