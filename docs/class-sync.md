@@ -7,7 +7,7 @@ Admin FE ── POST /api/admin/schedules/import (Excel) ──▶ User Service
   User Service ── POST /process/classes ──▶ data-processor  (returns CSV with Vietnamese headers)
   User Service: delete all MySQL `schedules`, save one row per CSV line
   User Service ── POST /internal/classes/import {"classes": [Schedule...]} ──▶ Scheduling Service
-  Scheduling Service: map rows → Mongo docs (+ embedding), write a staging collection,
+  Scheduling Service: map rows → Mongo docs, write a staging collection,
                       renameCollection(staging → ly_courses, dropTarget=True)
 ```
 
@@ -22,14 +22,17 @@ Admin FE ── POST /api/admin/schedules/import (Excel) ──▶ User Service
   cannot wipe the collection.
 - `/internal/**` is not routed by the API Gateway. There is no auth, same as the other services.
 - User Service skips the sync (and logs a warning) when `scheduler.service.url` /
-  `SCHEDULER_SERVICE_URL` is empty. Compose sets it to `http://nsga-ii-service:8001`.
+  `SCHEDULER_SERVICE_URL` is empty. Compose sets it to the Scheduling Service on port 8001
+  (compose service `scheduling-service`; it was `nsga-ii-service` before the text pipeline moved in).
 - `CLASSES_COLLECTION` (env, default `ly_courses`) picks the collection for every API in this
   service, including the import. Use a throwaway name to test without touching real data.
-- Measured on the full stack (1640 rows, Atlas, CPU embeddings): about 12 s per import through the
-  gateway, which allows 30 s for `/api/admin/**`.
+- Measured on the full stack (1640 rows, Atlas) when the import still computed CPU embeddings: about
+  12 s per import through the gateway (120 s allowed for the import route). Without embeddings it is
+  mostly the Atlas write.
 
 `database/embedding/embedding_data.py` is still a separate offline path that wipes the collection
-and reloads `data/input/Final_Dataset.xlsx`. After the admin import exists, use it only to restore
+and reloads `data/input/Final_Dataset.xlsx` (it still writes MiniLM embeddings and needs
+`sentence-transformers` installed by hand). After the admin import exists, use it only to restore
 the old dataset.
 
 ## Field mapping
@@ -55,7 +58,7 @@ scheduling is unchanged.
 | Số phòng | `room_number` / `roomNumber` | `room` | e.g. `A107`; `_` kept |
 | Tuần học | `weeks` | `Tuần học` | the old loader kept this Vietnamese key; not used by the scheduler |
 | Sỉ số | `capacity` (INT) | `class_size` | int or `null` |
-| — | — | `embedding` | 384-dim `all-MiniLM-L6-v2` of `"course_name - sub_topic"` (or `course_name`), same as `embedding_data.py`. Nothing reads it today |
+| — | — | ~~`embedding`~~ | no longer written: the MiniLM model was removed from the service and nothing read the vectors. Old docs from `embedding_data.py` may still have it; the scheduler excludes it from every read |
 
 Empty strings become `null`. Old docs used NaN, and `_clean_text()` treats both the same way.
 The endpoint also accepts the Mongo field names or the CSV headers (BOM allowed) instead of the

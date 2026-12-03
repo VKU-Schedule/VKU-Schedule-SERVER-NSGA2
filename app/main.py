@@ -1,19 +1,25 @@
+"""Scheduling Service: prompt tiếng Việt -> JSON v2 (Qwen3-0.6B) -> Guardrail, SA, Review -> solver v2, cùng các
+API xếp lịch v1/v2, tìm môn và import lớp. Không bật CORS: FE gọi qua API Gateway, gateway lo CORS."""
+import logging
+import os
+import sys
+
 from flask import Flask
-from flask_cors import CORS
 from flasgger import Swagger
-from app.config.database_configuration import get_database
-from app.config.embedding_model import load_model
-from app.api.schedule_api import schedule_bp
-from app.api.search_api import search_bp
+
+from app.api.internal_api import internal_bp
 from app.api.list_all_api import list_all_bp
 from app.api.preferences_api import preferences_bp
+from app.api.schedule_api import schedule_bp
+from app.api.search_api import search_bp
 from app.api.v2.schedule_api import schedule_v2_bp
-from app.api.internal_api import internal_bp
-app = Flask(__name__)
-CORS(app)
+from app.text.clients import ServiceClients
+from app.text.pipeline import SchedulingPipeline
+from app.text.request_id import configure_logging
+from app.text.routes import main_bp
+from app.text.settings import Config
 
-# Cấu hình Swagger UI
-swagger_config = {
+_SWAGGER_CONFIG = {
     "headers": [],
     "specs": [
         {
@@ -25,43 +31,77 @@ swagger_config = {
     ],
     "static_url_path": "/flasgger_static",
     "swagger_ui": True,
-    "specs_route": "/api-docs"
+    "specs_route": "/api-docs",
 }
 
-swagger_template = {
+_SWAGGER_TEMPLATE = {
     "swagger": "2.0",
     "info": {
-        "title": "Schedule API",
-        "description": "API documentation for Schedule Project",
-        "version": "1.0.0"
+        "title": "Scheduling Service",
+        "description": "Prompt tiếng Việt -> JSON v2 (Qwen3-0.6B) -> Guardrail, SA, Review -> solver v2 (CP-SAT); "
+                       "API xếp lịch v1/v2, tìm môn, import lớp",
+        "version": "3.0.0",
     },
-    "basePath": "/api",
-    "schemes": ["http", "https"]
+    # Đường dẫn trong spec đã gồm /api, /internal, /health
+    "basePath": "/",
+    "schemes": ["http", "https"],
 }
 
-swagger = Swagger(app, config=swagger_config, template=swagger_template)
 
-# Khởi tạo DB và model
-app.db = get_database()
-app.model = load_model()
+def create_app(parser=None, clients=None, db=None, config=Config):
+    """parser: ScheduleParser đã nạp (None khi test hoặc chưa nạp model). db: database Mongo (`university_db`)."""
+    # Tên "app" (không phải __name__ = "__main__" khi chạy `python -m app.main`): app.logger là logger của
+    # package `app`, nên log của app.text.pipeline, app.api... cũng có request id
+    app = Flask("app")
+    app.json.ensure_ascii = False
+    configure_logging(app.logger)
+    Swagger(app, config=_SWAGGER_CONFIG, template=_SWAGGER_TEMPLATE)
 
-# Đăng ký blueprint cho từng nhóm endpoint
-app.register_blueprint(schedule_bp, url_prefix='/api')
-app.register_blueprint(search_bp, url_prefix='/api')
-app.register_blueprint(list_all_bp, url_prefix="/api")
-app.register_blueprint(preferences_bp, url_prefix="/api")
-app.register_blueprint(schedule_v2_bp, url_prefix="/api/v2")
-# Nội bộ: API Gateway không route /internal/**
-app.register_blueprint(internal_bp, url_prefix="/internal")
+    app.db = db
+    app.pipeline = SchedulingPipeline(parser, clients or ServiceClients(config), config)
 
-if __name__ == "__main__":
-    import os
+    app.register_blueprint(schedule_bp, url_prefix="/api")
+    app.register_blueprint(search_bp, url_prefix="/api")
+    app.register_blueprint(list_all_bp, url_prefix="/api")
+    app.register_blueprint(preferences_bp, url_prefix="/api")
+    app.register_blueprint(schedule_v2_bp, url_prefix="/api/v2")
+    # Nội bộ: API Gateway không route /internal/**
+    app.register_blueprint(internal_bp, url_prefix="/internal")
+    # /api/scheduling/schedule|reschedule|parse và /health
+    app.register_blueprint(main_bp)
+    return app
 
-    # Port 8001 khớp Dockerfile, docker-compose và SCHEDULER_URL của Text Processing Service.
-    # Debug (reloader + debugger Werkzeug) chỉ bật khi FLASK_DEBUG=1, không bao giờ trong container.
+
+def main():
+    from dotenv import load_dotenv
+
+    from app.config.database_configuration import get_database
+    from app.text.llm.parser import ScheduleParser
+
+    load_dotenv()
+    log = logging.getLogger("app")
+    configure_logging(log)
+    db = get_database()
+
+    log.info("Loading model %s...", Config.MODEL_ID)
+    try:
+        parser = ScheduleParser(Config.MODEL_ID, token=Config.HF_TOKEN, device=Config.DEVICE,
+                                max_new_tokens=Config.MAX_NEW_TOKENS).load()
+    except Exception as exc:  # noqa: BLE001 — sai token / không tải được model thì dừng hẳn
+        print(f"Failed to load model {Config.MODEL_ID}: {exc}", file=sys.stderr)
+        sys.exit(1)
+    log.info("Model loaded on %s (%s)", parser.device, "causal" if parser.causal else "seq2seq")
+
+    app = create_app(parser=parser, db=db)
+    # Port 8001 khớp Dockerfile và docker-compose. Debug (reloader + debugger Werkzeug) chỉ bật khi FLASK_DEBUG=1,
+    # không bao giờ trong container (reloader sẽ nạp model hai lần).
     app.run(
         host="0.0.0.0",
         port=int(os.getenv("PORT", "8001")),
         debug=os.getenv("FLASK_DEBUG", "0") == "1",
         threaded=True,
     )
+
+
+if __name__ == "__main__":
+    main()

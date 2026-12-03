@@ -1,12 +1,15 @@
-app==0.0.1
+# torch 2.6.0 CPU được cài riêng trong Dockerfile (transformers cần)
 deap==1.4.2
 Flask==3.1.0
-flask_cors==5.0.1
 flasgger==0.9.7.1
 pandas==2.2.3
 pymongo==4.12.0
 python-dotenv==1.1.0
 sympy==1.13.1
-sentence-transformers==3.4.1
 pydantic>=2,<3
 ortools==9.15.6755
+# Luồng prompt -> JSON v2 (app/text): Qwen3-0.6B, kiểm schema, gọi Guardrail / SA / Review
+transformers==4.57.1
+sentencepiece
+jsonschema==4.25.1
+requests

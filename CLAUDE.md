@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Flask backend for the VKU timetable optimizer. A student picks courses and gives preferences; this service fetches every class of those courses from MongoDB and runs a DEAP-based NSGA-II search to return the top 5 class combinations. The LLM (VIT5) that turns the student's natural-language prompt into structured JSON is **not** in this repo. `/api/schedule` and `/api/reschedule` receive that already-parsed preference JSON as `prompt` / `parsed_prompt`.
+Flask backend for the VKU timetable optimizer, called the **Scheduling Service** (root compose service `scheduling-service`, port 8001). A student picks courses and writes a Vietnamese prompt; this service turns the prompt into a JSON v2 document with the Qwen3-0.6B model (`app/text/`, formerly the separate Text Processing Service in `VKU-Schudule-MODEL`, which is now only an archive), asks Guardrails / SA / Review Service over HTTP, then runs the v2 solver (CP-SAT) **in-process** on the classes in MongoDB and returns the top 5 class combinations. The older routes are still here: v1 `/api/schedule` and `/api/reschedule` (DEAP NSGA-II, already-parsed preference JSON as `prompt` / `parsed_prompt`) and v2 `/api/v2/schedule|reschedule` (JSON v2 body, no model).
 
 Code comments, docstrings, log output and data (course names, days like "Thứ Sáu") are in Vietnamese.
 
@@ -27,12 +27,13 @@ Run everything from the repo root. Imports are absolute (`from app...`), so the 
 ```bash
 pip install -r app/requirements.txt     # runtime deps used by the app and Docker
 python -m app.main                      # dev server, port 8001 (PORT env); FLASK_DEBUG=1 for debug mode
+                                        # needs torch + transformers; downloads MODEL_ID from HF on first start, exits if it cannot load
 # Swagger UI: http://localhost:8001/api-docs
 python test_db_connection.py            # check the Mongo connection and the ly_courses contents
 python -m app.demo                      # standalone NSGA-II run on the hard-coded fixtures in app/constant/constant_input_test.py
 docker compose up --build               # uses .env, maps 8001:8001
 
-# JSON v2 (app/scheduling) — tests need Python 3.12 and only requirements-dev.txt, no Mongo
+# Tests — Python 3.12 and only requirements-dev.txt: no Mongo, no torch (fake model / fake downstream services)
 uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt
 .venv/bin/python -m pytest                                    # pytest.ini: testpaths=tests, pythonpath=.
 .venv/bin/python -m pytest tests/scheduling/test_examples.py  # golden tests only
@@ -51,25 +52,48 @@ uv pip install --python .venv/bin/python -r requirements-research.txt
 ```
 
 - The root `requirements.txt` is an older pip freeze (torch/CUDA). Use `app/requirements.txt`.
-- `app/main.py` binds `PORT` (default 8001, same as the Dockerfile, both compose files and `SCHEDULER_URL` of the Text Processing Service). Debug mode is off unless `FLASK_DEBUG=1`. The Dockerfile installs torch 2.6.0 CPU (2.1.0 has no Python 3.12 wheel); the root compose builds from it.
-- Tests exist only for `app/scheduling/`, the validate endpoint, the v2 schedule endpoints (`tests/scheduling/`) and the class import sync (`tests/sync/`). No linter or formatter is configured.
+- `app/main.py` binds `PORT` (default 8001, same as the Dockerfile and both compose files). Debug mode is off unless `FLASK_DEBUG=1` (the reloader would load the model twice). The Dockerfile installs torch 2.6.0 CPU (2.1.0 has no Python 3.12 wheel) for transformers, sets `HF_HOME=/code/.cache/huggingface` (mount a volume there so the ~1.2 GB model is downloaded once) and `MODEL_ID`; the root compose builds from it.
+- Tests: `app/scheduling/`, the validate endpoint, the v2 schedule endpoints (`tests/scheduling/`), the class import sync (`tests/sync/`) and the text pipeline (`tests/text/`, including runs through the real in-process CP-SAT solver and a check that `app/text/llm/schema.json` is byte-identical to `docs/specs/json_v2/schema.json`). No linter or formatter is configured.
 - `app/constant/constant_input_test.py` imports `sympy`, so tests must not import it (sympy is not in `requirements-dev.txt`).
-- `database/embedding/embedding_data.py` re-imports `data/input/Final_Dataset.xlsx` into Mongo. It **wipes `ly_courses` first** (`delete_many({})`), uses a relative path to the xlsx (run it from `database/embedding/`), and needs the repo root on `PYTHONPATH`. The normal path is now the admin import, which replaces the collection through `POST /internal/classes/import` (see `docs/class-sync.md`).
+- `database/embedding/embedding_data.py` re-imports `data/input/Final_Dataset.xlsx` into Mongo (it still writes MiniLM embeddings and needs `sentence-transformers` installed by hand; the app no longer depends on it). It **wipes `ly_courses` first** (`delete_many({})`), uses a relative path to the xlsx (run it from `database/embedding/`), and needs the repo root on `PYTHONPATH`. The normal path is now the admin import, which replaces the collection through `POST /internal/classes/import` (see `docs/class-sync.md`).
 
 ## Environment
 
-`.env` (gitignored) must set `MONGO_URI`. The DB is `university_db` (hard-coded). The collection is `ly_courses` unless `CLASSES_COLLECTION` is set (`app/config/collections.py`); point it at a throwaway name to test imports without touching real data. When the app starts it connects to Mongo and loads the `all-MiniLM-L6-v2` SentenceTransformer onto `app.db` / `app.model`. Today the model is only used by the commented-out vector-search code in `schedule_api.py`.
+`.env` (gitignored) must set `MONGO_URI`. The DB is `university_db` (hard-coded). The collection is `ly_courses` unless `CLASSES_COLLECTION` is set (`app/config/collections.py`); point it at a throwaway name to test imports without touching real data. When the app starts it connects to Mongo (`app.db`) and loads the Qwen `ScheduleParser` (`app.pipeline.parser`). There is no embedding model any more (MiniLM was removed; class docs are stored without `embedding`) and no CORS (the API gateway owns it; a backend CORS header breaks the browser).
+
+Text pipeline settings (`app/text/settings.py`, all optional):
+
+| Env | Default | Meaning |
+|---|---|---|
+| `MODEL_ID` | `conanWinner/vku-schedule-qwen3-0.6b` | HF model, prompt → JSON v2 |
+| `HF_TOKEN` | — | only for a private model repo |
+| `DEVICE`, `MAX_NEW_TOKENS` | cuda if available / 640 (Qwen) | generation |
+| `GUARDRAILS_URL` | `http://guardrails:8002` | `POST /api/validate`; down → continue with `pipeline.guardrail.checked = false` |
+| `SA_MODEL_URL` | `http://review-service:8083` | `POST /predict` (SA now lives in Review Service) |
+| `REVIEW_SERVICE_URL` | `http://review-service:8083` | `GET /internal/reviews/lecturer-stats` |
+| `SCHEDULER_ALGORITHM`, `SCHEDULE_K`, `SCHEDULER_TIME_LIMIT` | `cpsat`, 5, 10 s | solver options |
+| `GUARDRAILS_TIMEOUT`, `SA_TIMEOUT`, `REVIEW_TIMEOUT` | 15, 10, 10 s | per HTTP call, capped by the time left |
+| `REQUEST_BUDGET` | 170 s | whole request, under the gateway's 180 s; too little left for the solver → 503 `deadline_exceeded` |
+| `MODEL_QUEUE_TIMEOUT` | 60 s | wait for the single-threaded model; longer → 503 `model_busy` |
+
+`SCHEDULER_URL` / `SCHEDULER_TIMEOUT` are gone: the solver runs in-process and is bounded by `time_limit`.
 
 ## Architecture
 
-- `app/main.py`: builds the Flask app, sets up Swagger (flasgger reads the YAML in each route's docstring, so keep those docstrings in sync when you change a request or response), and registers the blueprints under `/api`.
+- `app/main.py`: `create_app(parser=None, clients=None, db=None)` builds the Flask app (logger `app` with request ids), sets up one Swagger spec at `/api-docs` (flasgger reads the YAML in each route's docstring, so keep those docstrings in sync when you change a request or response), and registers the blueprints: v1/search/list/preferences under `/api`, v2 under `/api/v2`, internal under `/internal`, and the text routes. `main()` (`python -m app.main`) loads `.env`, connects to Mongo, loads the model and runs the server. Tests call `create_app` with fakes.
+- `app/text/` (copied from `VKU-Schudule-MODEL`, which stays untouched as an archive):
+  - `routes.py`: `POST /api/scheduling/schedule` (`courses`, `prompt`), `POST /api/scheduling/reschedule` (+ `pinned`, optional saved `preferences` that skip Guardrails and the model), `POST /api/scheduling/parse` (prompt → doc only, for debugging, not routed by the gateway), `GET /health` (`status`, `model_loaded`, `model_id`). The gateway routes only the first two.
+  - `pipeline.py`: `SchedulingPipeline`: Guardrails → model → SA fills `aspect`/`sentiment` of each `review.phrase` → Review `review_stats` (only when the doc has a `review`) → solver. Response = solver v2 response + `prompt`, `parsed_prompt`, `pipeline`. Errors: 400 bad body, 422 `prompt_blocked` / `parse_failed`, 503 `model_not_loaded` / `model_busy` / `deadline_exceeded`.
+  - `clients.py`: `ServiceClients`: HTTP calls to Guardrails / SA / Review (forwarding `X-Request-Id`); `schedule()` calls `app.api.v2.schedule_api._solve` directly (needs an app context for `current_app.db`): status ≥ 400 → `SchedulerRejected` (returned as is), an exception → `UpstreamError("scheduler")` → 502.
+  - `request_id.py`: `X-Request-Id` from the gateway (or a new uuid) in every log line of logger `app`.
+  - `llm/parser.py` (`ScheduleParser`, one prompt at a time behind a lock), `llm/postprocess.py` + `llm/schema.json`: vendored from `VKU-Schedule-TRAIN-MODEL`; `schema.json` must stay byte-identical to `docs/specs/json_v2/schema.json` (a test checks it).
 - `app/api/`
   - `search_api.py`: `POST /search-recommend` does a case-insensitive regex match on `course_name` / `sub_topic`.
   - `schedule_api.py`:
     - `POST /schedule`: each query is `"course_name @ sub_topic"`, and `@ sub_topic` is optional. Every query becomes an exact-match Mongo find, and the matching docs become `ClassInfo` objects grouped by course.
     - `POST /reschedule`: loads every class of `course_names`, then pins each non-failed course in `selected_classes` to its single chosen class, so NSGA-II only re-picks the failed courses.
   - `list_all_api.py`: debug dump of the whole collection.
-  - `internal_api.py` (mounted at `/internal`, not routed by the gateway): `POST /internal/classes/import` replaces the whole class collection with the rows User Service just imported (`app/service/class_sync.py`: field mapping, embeddings, staging collection + atomic rename; an empty list → 400). Mapping and failure handling: `docs/class-sync.md`. Tests: `tests/sync/`.
+  - `internal_api.py` (mounted at `/internal`, not routed by the gateway): `POST /internal/classes/import` replaces the whole class collection with the rows User Service just imported (`app/service/class_sync.py`: field mapping, staging collection + atomic rename; an empty list → 400; no embeddings: `_encoder()` returns None). Mapping and failure handling: `docs/class-sync.md`. Tests: `tests/sync/`.
 - `app/model/Class_Info.py`: the `ClassInfo` dataclass. Mongo fields are English (`course_name`, `class_index`, `day`, `periods`, `area`, `room`, ...), mapped from the Vietnamese Excel columns in `embedding_data.py`.
 - `app/service/constraints_service.py`: the optimizer.
   - **Encoding:** an individual is a list of ints, one gene per course. Each gene is the index of the chosen class in that course's list.
@@ -89,7 +113,7 @@ uv pip install --python .venv/bin/python -r requirements-research.txt
   - `schema.py`: Pydantic models (the `Filter` model is generated from `vocab.ATTRIBUTES`), `parse_document()` with per-constraint validation V1–V13 (a bad constraint goes to `unsupported`, a document-level error raises `DocumentError` → 400), and JSON Schema export.
   - `normalize.py`: surface value → canonical value, course/teacher matching against the selected courses' classes, and `normalize_document()` (course → scope, weights, more-specific-wins `exclude`, contradiction warnings). Also helpers that read class data (`class_day_code`, `class_area`, ...), which Part B's scorer will use.
   - `v1_adapter.py`: v1 `defaults`/`periods` → v2 (design 12.1); `parse_document` calls it automatically.
-  - `review` (§17.1): the LLM writes only `review.phrase`; the gateway fills `aspect`/`sentiment` from the SA service and sends per-lecturer counts as `review_stats` in the request. This repo never calls SA, Review or the LLM: it only normalizes, validates and solves. Mapping `review` to lecturers is the solver's job (Part B).
+  - `review` (§17.1): the LLM writes only `review.phrase`; `app/text/pipeline.py` fills `aspect`/`sentiment` from the SA service and passes per-lecturer counts as `review_stats` to the solver. `app/scheduling/` itself never calls SA, Review or the LLM: it only normalizes, validates and solves. Mapping `review` to lecturers is the solver's job (Part B).
   - `relation` (§17.2): `same_day` / `different_day` / `before` between 2–4 selected courses (`same_day` = one day shared by all of them).
   - `model.py` (Part B): `ClassView` (one class with every normalized value precomputed, plus a (day, period) bitmask), `Problem` (courses × candidate classes; exact duplicate rows are merged; `pinned` courses keep one class), `build_problem()`.
   - `constraints.py` (Part B): the shared scorer. `Evaluator(problem, document)` compiles prefer/avoid into per-class 0/1 coefficients (unary), resolves `review` to `teacher` via `review_stats`, and evaluates `limit`/`relation` on the whole schedule. `evaluate(x) -> Score(conflicts, hard, soft, objectives)`; order is lexicographic (conflicts, H, P), scalar `10⁷·conflicts + 10⁵·H + P`. `explain(x)` gives per-constraint violations.
