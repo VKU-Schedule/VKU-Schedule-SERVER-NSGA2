@@ -1,13 +1,20 @@
 version: '3.9'
 
+# Chạy riêng service này (cả stack: docker-compose.yml ở thư mục gốc). Guardrail / Review (SA) chạy ở nơi khác:
+# đặt GUARDRAILS_URL, SA_MODEL_URL, REVIEW_SERVICE_URL trong .env.
 services:
-  schedule_be_nsgaii:
+  scheduling-service:
     build: .
-    image: schedule_be_nsgaii:v4
+    image: scheduling-service:v5
     env_file:
       - .env
     ports:
       - "8001:8001"
     environment:
       - PYTHONPATH=/code
+    volumes:
+      - text-model-cache:/code/.cache/huggingface
     restart: unless-stopped
+
+volumes:
+  text-model-cache:

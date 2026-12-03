@@ -1,7 +1,7 @@
 import pandas as pd
 from dotenv import load_dotenv
 from app.config.database_configuration import get_database
-from app.config.embedding_model import load_model
+from sentence_transformers import SentenceTransformer  # chỉ script offline này cần (pip install sentence-transformers)
 
 # Tải các biến môi trường từ file ..env
 load_dotenv()
@@ -11,7 +11,7 @@ db = get_database()
 collection = db["ly_courses"]
 
 # Load model Sentence Transformers
-model = load_model()
+model = SentenceTransformer("all-MiniLM-L6-v2")
 
 # Đọc dữ liệu từ file Excel đã chuẩn hóa
 df = pd.read_excel("../../data/input/Final_Dataset.xlsx")

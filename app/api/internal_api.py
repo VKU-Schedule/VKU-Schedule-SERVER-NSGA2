@@ -11,10 +11,8 @@ logger = logging.getLogger(__name__)
 
 
 def _encoder():
-    model = getattr(current_app, "model", None)
-    if model is None:
-        return None
-    return lambda texts: model.encode(texts, batch_size=64, show_progress_bar=False)
+    """Không tạo embedding nữa (đã bỏ MiniLM; không chỗ nào đọc field `embedding`)."""
+    return None
 
 
 @internal_bp.route("/classes/import", methods=["POST"])

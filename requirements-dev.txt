@@ -1,7 +1,10 @@
-# Chỉ đủ để chạy tests của app/scheduling (không kéo theo torch / sentence-transformers).
+# Đủ để chạy toàn bộ tests (không kéo theo torch / transformers: tests dùng model giả).
 # Cài: pip install -r requirements-dev.txt
 pydantic>=2,<3
 Flask==3.1.0  # test endpoint qua Flask test client
+flasgger==0.9.7.1  # app.main.create_app
+jsonschema==4.25.1  # app/text/llm/postprocess
+requests      # app/text/clients
 pytest>=8
 deap==1.4.2   # solver nsga2_legacy (app/scheduling/solvers)
 ortools==9.15.6755  # solver cpsat
