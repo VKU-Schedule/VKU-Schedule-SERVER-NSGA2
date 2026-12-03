@@ -26,8 +26,8 @@ Run everything from the repo root. Imports are absolute (`from app...`), so the 
 
 ```bash
 pip install -r app/requirements.txt     # runtime deps used by the app and Docker
-python -m app.main                      # dev server, Flask debug mode, port 5001
-# Swagger UI: http://localhost:5001/api-docs
+python -m app.main                      # dev server, port 8001 (PORT env); FLASK_DEBUG=1 for debug mode
+# Swagger UI: http://localhost:8001/api-docs
 python test_db_connection.py            # check the Mongo connection and the ly_courses contents
 python -m app.demo                      # standalone NSGA-II run on the hard-coded fixtures in app/constant/constant_input_test.py
 docker compose up --build               # uses .env, maps 8001:8001
@@ -51,7 +51,7 @@ uv pip install --python .venv/bin/python -r requirements-research.txt
 ```
 
 - The root `requirements.txt` is an older pip freeze (torch/CUDA). Use `app/requirements.txt`.
-- Port mismatch: `app/main.py` binds 5001, but the Dockerfile and compose file expose 8001. As written, the container won't answer on 8001 until the two agree.
+- `app/main.py` binds `PORT` (default 8001, same as the Dockerfile, both compose files and `SCHEDULER_URL` of the Text Processing Service). Debug mode is off unless `FLASK_DEBUG=1`. The Dockerfile installs torch 2.6.0 CPU (2.1.0 has no Python 3.12 wheel); the root compose builds from it.
 - Tests exist only for `app/scheduling/`, the validate endpoint, the v2 schedule endpoints (`tests/scheduling/`) and the class import sync (`tests/sync/`). No linter or formatter is configured.
 - `app/constant/constant_input_test.py` imports `sympy`, so tests must not import it (sympy is not in `requirements-dev.txt`).
 - `database/embedding/embedding_data.py` re-imports `data/input/Final_Dataset.xlsx` into Mongo. It **wipes `ly_courses` first** (`delete_many({})`), uses a relative path to the xlsx (run it from `database/embedding/`), and needs the repo root on `PYTHONPATH`. The normal path is now the admin import, which replaces the collection through `POST /internal/classes/import` (see `docs/class-sync.md`).

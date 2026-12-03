@@ -4,20 +4,19 @@ FROM python:3.12.10-slim
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_DEFAULT_TIMEOUT=300
 
 WORKDIR /code
 
 # Copy requirements riêng để tối ưu cache layer
 COPY app/requirements.txt ./app/requirements.txt
 
-# Cài đặt dependencies và cleanup
-# Sử dụng torch CPU-only để giảm dung lượng (~500MB thay vì ~2GB+ với CUDA)
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.1.0+cpu torchvision==0.16.0+cpu && \
-    pip install --no-cache-dir -r ./app/requirements.txt && \
-    pip uninstall -y torch torchvision || true && \
-    pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.1.0+cpu torchvision==0.16.0+cpu && \
+# Cài đặt dependencies. torch 2.6.0 CPU (có wheel cp312 cho amd64 & arm64, tương thích sympy==1.13.1
+# trong app/requirements.txt); torch 2.1.0 cũ không có wheel cho Python 3.12.
+RUN pip install --upgrade pip && \
+    pip install --retries 5 --extra-index-url https://download.pytorch.org/whl/cpu "torch==2.6.0" && \
+    pip install --retries 3 --extra-index-url https://download.pytorch.org/whl/cpu -r ./app/requirements.txt && \
     rm -rf /root/.cache/pip /tmp/pip-*
 
 # Copy app code
