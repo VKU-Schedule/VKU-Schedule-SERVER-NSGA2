@@ -55,4 +55,13 @@ app.register_blueprint(schedule_v2_bp, url_prefix="/api/v2")
 app.register_blueprint(internal_bp, url_prefix="/internal")
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5001, debug=True)
+    import os
+
+    # Port 8001 khớp Dockerfile, docker-compose và SCHEDULER_URL của Text Processing Service.
+    # Debug (reloader + debugger Werkzeug) chỉ bật khi FLASK_DEBUG=1, không bao giờ trong container.
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", "8001")),
+        debug=os.getenv("FLASK_DEBUG", "0") == "1",
+        threaded=True,
+    )
