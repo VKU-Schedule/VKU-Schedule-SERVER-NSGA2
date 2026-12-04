@@ -8,3 +8,4 @@ requests      # app/text/clients
 pytest>=8
 deap==1.4.2   # solver nsga2_legacy (app/scheduling/solvers)
 ortools==9.15.6755  # solver cpsat
+mongomock==4.3.0  # tests/jobs: JobStore (lịch sử job xếp lịch)

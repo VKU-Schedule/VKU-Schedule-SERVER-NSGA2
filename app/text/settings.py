@@ -34,8 +34,13 @@ class Config:
     SA_TIMEOUT = _float("SA_TIMEOUT", 10.0)
     REVIEW_TIMEOUT = _float("REVIEW_TIMEOUT", 10.0)
 
-    # Tổng thời gian cho một request xếp lịch, nhỏ hơn timeout 180 s của API Gateway để FE nhận lỗi rõ ràng
-    # (503) thay vì 504. Bước sau chỉ được dùng phần thời gian còn lại.
+    # Tổng thời gian cho một lần chạy luồng xếp lịch (job: tính từ lúc job bắt đầu chạy, không tính lúc chờ trong
+    # hàng). Hết giờ trước bước solver -> 503 deadline_exceeded. Bước sau chỉ được dùng phần thời gian còn lại.
     REQUEST_BUDGET = _float("REQUEST_BUDGET", 170.0)
     # Model chỉ chạy 1 câu một lúc: chờ lượt quá lâu thì trả 503 "đang bận"
     MODEL_QUEUE_TIMEOUT = _float("MODEL_QUEUE_TIMEOUT", 60.0)
+
+    # Job xếp lịch chạy nền (POST /api/scheduling/jobs) và lịch sử các lần gọi, trong university_db.
+    # 1 worker: job chạy lần lượt theo thứ tự gửi (model chỉ chạy 1 câu một lúc, solver CP-SAT dùng 4 luồng).
+    JOB_WORKERS = _int("JOB_WORKERS", 1)
+    JOBS_COLLECTION = os.environ.get("JOBS_COLLECTION") or "scheduling_jobs"

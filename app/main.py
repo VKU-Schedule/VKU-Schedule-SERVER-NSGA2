@@ -13,6 +13,9 @@ from app.api.preferences_api import preferences_bp
 from app.api.schedule_api import schedule_bp
 from app.api.search_api import search_bp
 from app.api.v2.schedule_api import schedule_v2_bp
+from app.jobs.routes import jobs_bp
+from app.jobs.runner import JobRunner
+from app.jobs.store import JobStore
 from app.text.clients import ServiceClients
 from app.text.pipeline import SchedulingPipeline
 from app.text.request_id import configure_logging
@@ -40,7 +43,7 @@ _SWAGGER_TEMPLATE = {
         "title": "Scheduling Service",
         "description": "Prompt tiếng Việt -> JSON v2 (Qwen3-0.6B) -> Guardrail, SA, Review -> solver v2 (CP-SAT); "
                        "API xếp lịch v1/v2, tìm môn, import lớp",
-        "version": "3.0.0",
+        "version": "3.1.0",
     },
     # Đường dẫn trong spec đã gồm /api, /internal, /health
     "basePath": "/",
@@ -48,8 +51,10 @@ _SWAGGER_TEMPLATE = {
 }
 
 
-def create_app(parser=None, clients=None, db=None, config=Config):
-    """parser: ScheduleParser đã nạp (None khi test hoặc chưa nạp model). db: database Mongo (`university_db`)."""
+def create_app(parser=None, clients=None, db=None, config=Config, job_store=None, job_executor=None):
+    """parser: ScheduleParser đã nạp (None khi test hoặc chưa nạp model). db: database Mongo (`university_db`).
+    job_store: JobStore (lịch sử + hàng chờ job); None thì các route /api/scheduling/jobs trả 503.
+    job_executor: nơi chạy job (mặc định ThreadPoolExecutor(JOB_WORKERS); test truyền executor chạy ngay)."""
     # Tên "app" (không phải __name__ = "__main__" khi chạy `python -m app.main`): app.logger là logger của
     # package `app`, nên log của app.text.pipeline, app.api... cũng có request id
     app = Flask("app")
@@ -59,6 +64,9 @@ def create_app(parser=None, clients=None, db=None, config=Config):
 
     app.db = db
     app.pipeline = SchedulingPipeline(parser, clients or ServiceClients(config), config)
+    app.job_store = job_store
+    app.job_runner = JobRunner(app, job_store, executor=job_executor, workers=config.JOB_WORKERS) \
+        if job_store is not None else None
 
     app.register_blueprint(schedule_bp, url_prefix="/api")
     app.register_blueprint(search_bp, url_prefix="/api")
@@ -67,8 +75,10 @@ def create_app(parser=None, clients=None, db=None, config=Config):
     app.register_blueprint(schedule_v2_bp, url_prefix="/api/v2")
     # Nội bộ: API Gateway không route /internal/**
     app.register_blueprint(internal_bp, url_prefix="/internal")
-    # /api/scheduling/schedule|reschedule|parse và /health
+    # /api/scheduling/schedule|reschedule|parse (đồng bộ, gateway không mở ra ngoài) và /health
     app.register_blueprint(main_bp)
+    # /api/scheduling/jobs (sinh viên) và /api/admin/scheduling/jobs (admin): job chạy nền + lịch sử
+    app.register_blueprint(jobs_bp)
     return app
 
 
@@ -92,7 +102,15 @@ def main():
         sys.exit(1)
     log.info("Model loaded on %s (%s)", parser.device, "causal" if parser.causal else "seq2seq")
 
-    app = create_app(parser=parser, db=db)
+    job_store = JobStore(db[Config.JOBS_COLLECTION])
+    job_store.ensure_indexes()
+    app = create_app(parser=parser, db=db, job_store=job_store)
+    # Job đang chạy dở lúc tắt -> failed (interrupted); job còn trong hàng chờ thì chạy lại theo thứ tự
+    pending = job_store.recover()
+    for job in pending:
+        app.job_runner.submit(job["_id"])
+    if pending:
+        log.info("Re-queued %d pending scheduling jobs", len(pending))
     # Port 8001 khớp Dockerfile và docker-compose. Debug (reloader + debugger Werkzeug) chỉ bật khi FLASK_DEBUG=1,
     # không bao giờ trong container (reloader sẽ nạp model hai lần).
     app.run(
