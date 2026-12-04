@@ -207,8 +207,19 @@ class SchedulingPipeline:
         return stats
 
     # ---------------------------------------------------------------- bước 6
-    def run(self, courses, prompt, pinned=None, preferences=None):
-        """pinned=None: xếp lịch mới; pinned=list: xếp lại lịch. preferences: tài liệu đã lưu (bỏ qua 0 và 2-3)."""
+    @staticmethod
+    def _step(name, progress):
+        """Báo bước sắp chạy (job ở nền ghi vào Mongo để FE hiện tiến trình), rồi đo thời gian bước đó."""
+        if progress is not None:
+            try:
+                progress(name)
+            except Exception as exc:  # noqa: BLE001 — không ghi được tiến trình thì vẫn xếp lịch tiếp
+                log.warning("progress(%s) failed: %s", name, exc.__class__.__name__)
+        return _timed(name)
+
+    def run(self, courses, prompt, pinned=None, preferences=None, progress=None):
+        """pinned=None: xếp lịch mới; pinned=list: xếp lại lịch. preferences: tài liệu đã lưu (bỏ qua 0 và 2-3).
+        progress(step): gọi đầu mỗi bước (guardrail, parse, sa, review_stats, scheduler)."""
         started = time.monotonic()
         deadline = started + self.config.REQUEST_BUDGET
         courses = normalize_courses(courses)
@@ -229,17 +240,17 @@ class SchedulingPipeline:
         else:
             if not prompt.strip():
                 raise _bad_request("Thiếu 'prompt'")
-            with _timed("guardrail"):
+            with self._step("guardrail", progress):
                 self.check_prompt(prompt, info, warnings, deadline)
-            with _timed("parse"):
+            with self._step("parse", progress):
                 doc = self.parse_prompt(prompt, info, deadline)
 
         body = {"courses": courses, "preferences": doc, "k": self.config.SCHEDULE_K,
                 "algorithm": self.config.SCHEDULER_ALGORITHM, "time_limit": self.config.SCHEDULER_TIME_LIMIT}
-        with _timed("sa"):
+        with self._step("sa", progress):
             has_reviews = self.enrich_reviews(doc, info, warnings, deadline)
         if has_reviews:
-            with _timed("review_stats"):
+            with self._step("review_stats", progress):
                 stats = self.fetch_review_stats(courses, info, warnings, deadline)
             if stats is not None:
                 body["review_stats"] = stats
@@ -249,7 +260,7 @@ class SchedulingPipeline:
         remaining = deadline - time.monotonic()
         if remaining < self.config.SCHEDULER_TIME_LIMIT + _SCHEDULER_MARGIN:
             raise _too_slow()
-        with _timed("scheduler"):
+        with self._step("scheduler", progress):
             result = self.clients.schedule(body, reschedule=reschedule, timeout=remaining)
         result["warnings"] = warnings + list(result.get("warnings") or [])
         info["elapsed_ms"] = round((time.monotonic() - started) * 1000, 1)

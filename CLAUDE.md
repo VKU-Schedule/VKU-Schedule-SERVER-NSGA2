@@ -53,7 +53,7 @@ uv pip install --python .venv/bin/python -r requirements-research.txt
 
 - The root `requirements.txt` is an older pip freeze (torch/CUDA). Use `app/requirements.txt`.
 - `app/main.py` binds `PORT` (default 8001, same as the Dockerfile and both compose files). Debug mode is off unless `FLASK_DEBUG=1` (the reloader would load the model twice). The Dockerfile installs torch 2.6.0 CPU (2.1.0 has no Python 3.12 wheel) for transformers, sets `HF_HOME=/code/.cache/huggingface` (mount a volume there so the ~1.2 GB model is downloaded once) and `MODEL_ID`; the root compose builds from it.
-- Tests: `app/scheduling/`, the validate endpoint, the v2 schedule endpoints (`tests/scheduling/`), the class import sync (`tests/sync/`) and the text pipeline (`tests/text/`, including runs through the real in-process CP-SAT solver and a check that `app/text/llm/schema.json` is byte-identical to `docs/specs/json_v2/schema.json`). No linter or formatter is configured.
+- Tests: `app/scheduling/`, the validate endpoint, the v2 schedule endpoints (`tests/scheduling/`), the class import sync (`tests/sync/`), the async scheduling jobs (`tests/jobs/`, Mongo faked with `mongomock`) and the text pipeline (`tests/text/`, including runs through the real in-process CP-SAT solver and a check that `app/text/llm/schema.json` is byte-identical to `docs/specs/json_v2/schema.json`). No linter or formatter is configured.
 - `app/constant/constant_input_test.py` imports `sympy`, so tests must not import it (sympy is not in `requirements-dev.txt`).
 - `database/embedding/embedding_data.py` re-imports `data/input/Final_Dataset.xlsx` into Mongo (it still writes MiniLM embeddings and needs `sentence-transformers` installed by hand; the app no longer depends on it). It **wipes `ly_courses` first** (`delete_many({})`), uses a relative path to the xlsx (run it from `database/embedding/`), and needs the repo root on `PYTHONPATH`. The normal path is now the admin import, which replaces the collection through `POST /internal/classes/import` (see `docs/class-sync.md`).
 
@@ -73,20 +73,25 @@ Text pipeline settings (`app/text/settings.py`, all optional):
 | `REVIEW_SERVICE_URL` | `http://review-service:8083` | `GET /internal/reviews/lecturer-stats` |
 | `SCHEDULER_ALGORITHM`, `SCHEDULE_K`, `SCHEDULER_TIME_LIMIT` | `cpsat`, 5, 10 s | solver options |
 | `GUARDRAILS_TIMEOUT`, `SA_TIMEOUT`, `REVIEW_TIMEOUT` | 15, 10, 10 s | per HTTP call, capped by the time left |
-| `REQUEST_BUDGET` | 170 s | whole request, under the gateway's 180 s; too little left for the solver → 503 `deadline_exceeded` |
+| `REQUEST_BUDGET` | 170 s | one pipeline run (for a job: counted from when it starts running, not from submit); too little left for the solver → 503 `deadline_exceeded` |
 | `MODEL_QUEUE_TIMEOUT` | 60 s | wait for the single-threaded model; longer → 503 `model_busy` |
+| `JOB_WORKERS` | 1 | scheduling jobs run at the same time (1 = FIFO, no job waits on the model lock) |
+| `JOBS_COLLECTION` | `scheduling_jobs` | Mongo collection (in `university_db`) holding jobs = the scheduling history |
 
 `SCHEDULER_URL` / `SCHEDULER_TIMEOUT` are gone: the solver runs in-process and is bounded by `time_limit`.
 
 ## Architecture
 
-- `app/main.py`: `create_app(parser=None, clients=None, db=None)` builds the Flask app (logger `app` with request ids), sets up one Swagger spec at `/api-docs` (flasgger reads the YAML in each route's docstring, so keep those docstrings in sync when you change a request or response), and registers the blueprints: v1/search/list/preferences under `/api`, v2 under `/api/v2`, internal under `/internal`, and the text routes. `main()` (`python -m app.main`) loads `.env`, connects to Mongo, loads the model and runs the server. Tests call `create_app` with fakes.
+- `app/main.py`: `create_app(parser=None, clients=None, db=None)` builds the Flask app (logger `app` with request ids), sets up one Swagger spec at `/api-docs` (flasgger reads the YAML in each route's docstring, so keep those docstrings in sync when you change a request or response), and registers the blueprints: v1/search/list/preferences under `/api`, v2 under `/api/v2`, internal under `/internal`, the text routes and the job routes. `main()` (`python -m app.main`) loads `.env`, connects to Mongo, loads the model, creates the `JobStore` (indexes, `recover()`, re-submits queued jobs) and runs the server. Tests call `create_app` with fakes.
 - `app/text/` (copied from `VKU-Schudule-MODEL`, which stays untouched as an archive):
-  - `routes.py`: `POST /api/scheduling/schedule` (`courses`, `prompt`), `POST /api/scheduling/reschedule` (+ `pinned`, optional saved `preferences` that skip Guardrails and the model), `POST /api/scheduling/parse` (prompt → doc only, for debugging, not routed by the gateway), `GET /health` (`status`, `model_loaded`, `model_id`). The gateway routes only the first two.
+  - `routes.py`: `POST /api/scheduling/schedule` (`courses`, `prompt`), `POST /api/scheduling/reschedule` (+ `pinned`, optional saved `preferences` that skip Guardrails and the model), `POST /api/scheduling/parse` (prompt → doc only, for debugging, not routed by the gateway), `GET /health` (`status`, `model_loaded`, `model_id`). These are synchronous and kept for debugging: the gateway routes none of them, the FEs use the jobs below.
   - `pipeline.py`: `SchedulingPipeline`: Guardrails → model → SA fills `aspect`/`sentiment` of each `review.phrase` → Review `review_stats` (only when the doc has a `review`) → solver. Response = solver v2 response + `prompt`, `parsed_prompt`, `pipeline`. Errors: 400 bad body, 422 `prompt_blocked` / `parse_failed`, 503 `model_not_loaded` / `model_busy` / `deadline_exceeded`.
   - `clients.py`: `ServiceClients`: HTTP calls to Guardrails / SA / Review (forwarding `X-Request-Id`); `schedule()` calls `app.api.v2.schedule_api._solve` directly (needs an app context for `current_app.db`): status ≥ 400 → `SchedulerRejected` (returned as is), an exception → `UpstreamError("scheduler")` → 502.
-  - `request_id.py`: `X-Request-Id` from the gateway (or a new uuid) in every log line of logger `app`.
+  - `request_id.py`: `X-Request-Id` from the gateway (or a new uuid) in every log line of logger `app`; outside a request (job worker) it uses the id set by `use_request_id`.
   - `llm/parser.py` (`ScheduleParser`, one prompt at a time behind a lock), `llm/postprocess.py` + `llm/schema.json`: vendored from `VKU-Schedule-TRAIN-MODEL`; `schema.json` must stay byte-identical to `docs/specs/json_v2/schema.json` (a test checks it).
+- `app/jobs/` (async scheduling + history, see `docs/scheduling-jobs.md`): `POST /api/scheduling/jobs` (`type` schedule|reschedule + the sync body; validated at once, 202 `{id, position}`), `GET /api/scheduling/jobs[/<id>]` (own jobs by `X-User-Id`), `GET /api/admin/scheduling/jobs[/<id>]` (all jobs, `X-User-Role` ADMIN; filters `status`, `type`, `user`). The gateway routes these.
+  - `store.py`: `JobStore` over Mongo `JOBS_COLLECTION` (no pymongo import): queued → running (`step`) → succeeded (`result` = the sync response) | failed (`error {status, code, message, body}`); `recover()` at startup marks running jobs `interrupted` and returns queued ones to re-submit; `to_json` builds the API shape.
+  - `runner.py`: `JobRunner`, a `ThreadPoolExecutor(JOB_WORKERS)`; runs `pipeline.run(..., progress=store.set_step)` in an app context with the job's request id and maps errors like `app/text/routes._run`. `create_app(job_store=..., job_executor=...)`; without a store the job routes return 503.
 - `app/api/`
   - `search_api.py`: `POST /search-recommend` does a case-insensitive regex match on `course_name` / `sub_topic`.
   - `schedule_api.py`:
