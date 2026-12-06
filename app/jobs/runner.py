@@ -50,6 +50,8 @@ class JobRunner:
                         job.get("courses"), job.get("prompt"),
                         pinned=(job.get("pinned") or []) if job.get("type") == "reschedule" else None,
                         preferences=job.get("preferences"),
+                        use_reviews=job.get("use_reviews", True) is not False,
+                        weights=job.get("weights"),
                         progress=lambda step: self.store.set_step(job_id, step),
                     )
                 except PipelineError as exc:

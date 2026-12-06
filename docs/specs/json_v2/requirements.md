@@ -148,7 +148,7 @@ TC:
 
 TC:
 - `level` nhận một trong ba giá trị: `must` (bắt buộc), `high` (rất muốn), `normal` (mặc định).
-- LLM không phải sinh trọng số dạng số. Trọng số mặc định nằm ở server và cấu hình được.
+- LLM không phải sinh trọng số dạng số. Trọng số mặc định nằm ở server và cấu hình được. Sinh viên có thể đổi trọng số cho từng lần xếp lịch qua `weights` của request (design.md mục 6.5); LLM vẫn không sinh trọng số.
 - Có bảng từ khoá gợi ý mức độ cho module LLM.
 
 ### R5 — Ngữ nghĩa xác định

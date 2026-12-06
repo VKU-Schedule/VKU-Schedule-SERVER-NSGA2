@@ -3,7 +3,9 @@
     0   Guardrail POST /api/validate: chặn prompt xấu / lạc đề
     2-3 Model (Qwen3-0.6B): prompt -> JSON v2
     4-5 SA POST /predict: điền aspect + sentiment cho mỗi `review.phrase`;
-        Review Service: số review theo (môn, giảng viên, aspect) = `review_stats`
+        Review Service: số review theo (môn, giảng viên, aspect) = `review_stats`.
+        Chỉ khi `use_reviews` (mặc định bật) và tài liệu có `review`; tắt thì bỏ cả hai bước,
+        ràng buộc review vào `unsupported` ("bạn đã tắt lọc theo đánh giá").
     6   Solver v2 trong cùng process (như POST /api/v2/schedule | reschedule, CP-SAT)
 
 Hợp đồng với solver: docs/specs/json_v2/design.md mục 10 và 17.1.
@@ -14,6 +16,7 @@ import logging
 import time
 from contextlib import contextmanager
 
+from app.scheduling import vocab
 from app.text.clients import UpstreamError
 from app.text.llm.parser import ModelBusy
 
@@ -74,6 +77,23 @@ def normalize_courses(raw):
         seen.add(key)
         courses.append({"name": name, "sub_topic": sub_topic} if sub_topic else {"name": name})
     return courses
+
+
+def normalize_use_reviews(raw):
+    """`use_reviews` của request: thiếu = True (lọc theo đánh giá như trước)."""
+    if raw is None:
+        return True
+    if not isinstance(raw, bool):
+        raise _bad_request("'use_reviews' phải là true/false")
+    return raw
+
+
+def normalize_weights(raw):
+    """`weights` của request: {khoá CP-SAT: 1–10} (vocab.validate_weights); thiếu / rỗng = None."""
+    try:
+        return vocab.validate_weights(raw) or None
+    except ValueError as exc:
+        raise _bad_request(str(exc)) from None
 
 
 def normalize_pinned(raw):
@@ -217,15 +237,18 @@ class SchedulingPipeline:
                 log.warning("progress(%s) failed: %s", name, exc.__class__.__name__)
         return _timed(name)
 
-    def run(self, courses, prompt, pinned=None, preferences=None, progress=None):
+    def run(self, courses, prompt, pinned=None, preferences=None, progress=None, use_reviews=True, weights=None):
         """pinned=None: xếp lịch mới; pinned=list: xếp lại lịch. preferences: tài liệu đã lưu (bỏ qua 0 và 2-3).
-        progress(step): gọi đầu mỗi bước (guardrail, parse, sa, review_stats, scheduler)."""
+        progress(step): gọi đầu mỗi bước (guardrail, parse, sa, review_stats, scheduler).
+        use_reviews=False: không gọi SA / Review (bỏ 4-5). weights: trọng số CP-SAT theo request."""
         started = time.monotonic()
         deadline = started + self.config.REQUEST_BUDGET
         courses = normalize_courses(courses)
         reschedule = pinned is not None
         pinned = normalize_pinned(pinned) if reschedule else None
         prompt = prompt if isinstance(prompt, str) else ""
+        use_reviews = normalize_use_reviews(use_reviews)
+        weights = normalize_weights(weights)
         info, warnings = {}, []
 
         if isinstance(preferences, str) and preferences.strip():
@@ -247,13 +270,19 @@ class SchedulingPipeline:
 
         body = {"courses": courses, "preferences": doc, "k": self.config.SCHEDULE_K,
                 "algorithm": self.config.SCHEDULER_ALGORITHM, "time_limit": self.config.SCHEDULER_TIME_LIMIT}
-        with self._step("sa", progress):
-            has_reviews = self.enrich_reviews(doc, info, warnings, deadline)
-        if has_reviews:
-            with self._step("review_stats", progress):
-                stats = self.fetch_review_stats(courses, info, warnings, deadline)
-            if stats is not None:
-                body["review_stats"] = stats
+        if weights:
+            body["weights"] = weights
+        if use_reviews:
+            with self._step("sa", progress):
+                has_reviews = self.enrich_reviews(doc, info, warnings, deadline)
+            if has_reviews:
+                with self._step("review_stats", progress):
+                    stats = self.fetch_review_stats(courses, info, warnings, deadline)
+                if stats is not None:
+                    body["review_stats"] = stats
+        else:
+            body["reviews_disabled"] = True
+            info["review"] = {"enabled": False, "skipped": len(review_conditions(doc))}
         if reschedule:
             body["pinned"] = pinned
 

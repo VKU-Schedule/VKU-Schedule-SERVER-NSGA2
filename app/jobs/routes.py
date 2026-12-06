@@ -14,7 +14,7 @@ import json
 from flask import Blueprint, current_app, jsonify, request
 
 from app.jobs.store import STATUSES, TYPES, to_json
-from app.text.pipeline import PipelineError, normalize_courses, normalize_pinned
+from app.text.pipeline import PipelineError, normalize_courses, normalize_pinned, normalize_use_reviews, normalize_weights
 from app.text.request_id import current_request_id
 
 jobs_bp = Blueprint("jobs", __name__)
@@ -137,6 +137,18 @@ def submit_job():
             preferences:
               type: object
               description: "Chỉ khi type = reschedule: parsed_prompt đã lưu (bỏ qua Guardrail và model)"
+            use_reviews:
+              type: boolean
+              default: true
+              description: "Lọc giảng viên theo đánh giá (gọi SA + Review Service khi tài liệu có review). false = không gọi; ràng buộc review vào unsupported"
+            weights:
+              type: object
+              description: "Trọng số CP-SAT cho lần chạy này {khoá: 1–10}, thay trọng số cơ sở của vocab.py; chỉ gửi khoá khác mặc định"
+              additionalProperties:
+                type: integer
+                minimum: 1
+                maximum: 10
+              example: {teacher: 8, gap_periods: 3}
     responses:
       202:
         description: "{id, type, status: queued, position, created_at}"
@@ -160,10 +172,12 @@ def submit_job():
     prompt = data.get("prompt") if isinstance(data.get("prompt"), str) else ""
     if preferences is None and not prompt.strip():
         raise ApiError(400, "Thiếu 'prompt'")
+    use_reviews = normalize_use_reviews(data.get("use_reviews"))
+    weights = normalize_weights(data.get("weights"))
 
     job = store.create(user_id=user_id, user_email=(request.headers.get("X-User-Email") or "").strip() or None,
                        job_type=job_type, courses=courses, prompt=prompt, pinned=pinned, preferences=preferences,
-                       request_id=current_request_id())
+                       use_reviews=use_reviews, weights=weights, request_id=current_request_id())
     body = {"id": job["_id"], "type": job_type, "status": job["status"],
             "position": store.queue_position(job), "created_at": to_json(store, job)["created_at"]}
     current_app.logger.info("job %s queued (%s, %d courses, position %d)", job["_id"], job_type, len(courses),

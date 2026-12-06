@@ -27,13 +27,16 @@ Route admin còn tự kiểm tra `X-User-Role == ADMIN` (403 nếu không phải
 **Body của `POST`** giống body của route đồng bộ, thêm trường `type`:
 
 ```json
-{"type": "schedule", "courses": [{"name": "Cơ sở dữ liệu"}], "prompt": "Em không học thứ 7"}
+{"type": "schedule", "courses": [{"name": "Cơ sở dữ liệu"}], "prompt": "Em không học thứ 7",
+ "use_reviews": true, "weights": {"teacher": 8, "gap_periods": 3}}
 {"type": "reschedule", "courses": [...], "prompt": "...", "pinned": [{"course": "Cơ sở dữ liệu", "class_index": "5"}],
  "preferences": {"version": "2.0", "constraints": [...]}}
 ```
 
 - Body được kiểm tra ngay khi gửi, chưa vào hàng chờ: sai thì 400 với thông báo như route đồng bộ (`normalize_courses`, `normalize_pinned`). Phải có `prompt` không rỗng, trừ job `reschedule` đã có `preferences`.
 - `preferences` chỉ dùng cho `reschedule`. Có thể gửi object hoặc chuỗi JSON.
+- `use_reviews` (bool, mặc định `true`, cả hai loại job): lọc giảng viên theo đánh giá. `true` → như trước, gọi SA `/predict` và Review `lecturer-stats` khi tài liệu có `review`. `false` → không gọi hai service đó (không có bước `sa` / `review_stats`), các ràng buộc `review` vào `unsupported` với lý do "Không áp dụng: bạn đã tắt lọc theo đánh giá (Review Service)", `result.pipeline.review = {enabled: false, skipped: n}`.
+- `weights` (object, tuỳ chọn): trọng số CP-SAT cho lần chạy này, `{khoá: số nguyên 1–10}` thay trọng số cơ sở trong `app/scheduling/vocab.py` (json_v2/design.md mục 6.5). Khoá nhận: các thuộc tính có trọng số (`teacher`, `review`, `class_group`, `day`, `start_period`, `end_period`, `start_time`, `end_time`, `session`, `periods`, `language`, `duration`, `area`, `room`), các chỉ số của `limit` (`subjects_per_day`, `subjects_per_session`, `periods_per_day`, `study_days`, `gap_periods`, `consecutive_periods`) và `relation`. Khoá lạ / giá trị sai → 400. `high` vẫn ×2, `must` vẫn là ràng buộc cứng. Student FE chỉ gửi các khoá khác mặc định.
 
 **JobSummary** gồm các trường:
 - `id`, `type`
@@ -43,6 +46,7 @@ Route admin còn tự kiểm tra `X-User-Role == ADMIN` (403 nếu không phải
 - `courses`, `prompt`
 - `created_at`, `started_at`, `finished_at`: ISO-8601 UTC dạng `...Z`
 - `elapsed_ms`, `schedule_count`
+- `use_reviews` (job cũ chưa có field này → `true`), `weights` (`null` = mặc định)
 - `error`: `{status, code, message}` hoặc `null`
 
 Route admin có thêm `user_id` và `user_email`.

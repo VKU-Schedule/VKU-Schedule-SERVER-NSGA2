@@ -83,7 +83,8 @@ class JobStore:
         self.collection.create_index([("status", _ASC), ("seq", _ASC)])
 
     # ------------------------------------------------------------------ ghi
-    def create(self, *, user_id, user_email, job_type, courses, prompt, pinned, preferences, request_id):
+    def create(self, *, user_id, user_email, job_type, courses, prompt, pinned, preferences, request_id,
+               use_reviews=True, weights=None):
         job = {
             "_id": uuid.uuid4().hex,
             "user_id": user_id,
@@ -96,6 +97,8 @@ class JobStore:
             "pinned": pinned,
             "preferences": preferences,
             "preferences_given": bool(preferences),
+            "use_reviews": use_reviews,
+            "weights": weights or None,
             "request_id": request_id,
             "created_at": now(),
             "seq": next_seq(),
@@ -158,7 +161,7 @@ class JobStore:
             criteria["$or"] = [{"user_email": pattern}, {"user_id": pattern}]
         total = self.collection.count_documents(criteria)
         cursor = (self.collection.find(criteria, _LIST_PROJECTION)
-                  .sort("created_at", _DESC).skip(page * size).limit(size))
+                  .sort([("created_at", _DESC), ("seq", _DESC)]).skip(page * size).limit(size))
         return list(cursor), total
 
     def queue_position(self, job):
@@ -183,6 +186,8 @@ def to_json(store, job, *, detail=False, admin=False):
         "finished_at": iso(job.get("finished_at")),
         "elapsed_ms": job.get("elapsed_ms"),
         "schedule_count": job.get("schedule_count"),
+        "use_reviews": job.get("use_reviews", True) is not False,
+        "weights": job.get("weights") or None,
         "error": {key: error.get(key) for key in ("status", "code", "message")} if error else None,
     }
     if admin:

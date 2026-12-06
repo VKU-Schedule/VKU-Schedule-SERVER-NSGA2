@@ -218,3 +218,39 @@ def test_to_dict_is_json_ready():
     assert data["constraints"][3]["condition"] == {"periods": [2, 3, 4, 5, 6, 7]}
     assert data["constraints"][3]["exclude"] == [{"day": ["T2"]}, {"day": ["T4"]}]
     assert data["constraints"][4]["condition"] == {"start_period": [[3, 10]]}
+
+
+# --- Trọng số theo request (design.md mục 6.5) và tắt lọc theo đánh giá ------------------------
+
+def test_weight_overrides_replace_base_weights():
+    constraints = [
+        {"avoid": {"day": "thứ 7"}},                                        # day 3
+        {"prefer": {"session": "sáng"}, "level": "high"},                   # session 2, ×2
+        {"limit": "gap_periods", "max": 1},                                 # gap_periods 1
+        {"relation": "different_day", "courses": [AUTOMAT, JAVA]},          # relation 3
+        {"prefer": {"room": "A101"}, "scope": {"day": "thứ 2"}},             # max(room 1, day 3)
+    ]
+    default = normalize_document({"constraints": constraints}, SELECTED_COURSES, CANDIDATES)
+    assert [c.weight for c in default.constraints] == [3, 4, 1, 3, 3]
+    weights = {"day": 1, "session": 5, "gap_periods": 6, "relation": 9, "room": 7}
+    custom = normalize_document({"constraints": constraints}, SELECTED_COURSES, CANDIDATES, weights=weights)
+    assert [c.weight for c in custom.constraints] == [1, 10, 6, 9, 7]
+
+
+def test_must_constraint_stays_hard_with_overrides():
+    result = normalize_document({"constraints": [{"avoid": {"day": "thứ 7"}, "level": "must"}]},
+                                SELECTED_COURSES, CANDIDATES, weights={"day": 10})
+    assert result.constraints[0].level == "must" and result.constraints[0].weight == 10
+
+
+def test_reviews_disabled_moves_every_review_to_unsupported():
+    from app.scheduling.normalize import REVIEWS_DISABLED_REASON
+    constraints = [
+        {"avoid": {"day": "thứ 7"}},
+        {"prefer": {"review": {"phrase": "dạy dễ hiểu"}}},                                    # chưa có aspect
+        {"prefer": {"review": {"phrase": "dạy dễ hiểu", "aspect": "ky_nang_giang_day", "sentiment": "positive"}}},
+    ]
+    result = normalize_document({"constraints": constraints}, SELECTED_COURSES, CANDIDATES, reviews_disabled=True)
+    assert [c.id for c in result.constraints] == [0]
+    assert [(u.index, u.reason) for u in result.unsupported] == [(1, REVIEWS_DISABLED_REASON),
+                                                                 (2, REVIEWS_DISABLED_REASON)]
