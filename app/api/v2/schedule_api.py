@@ -10,6 +10,7 @@ from flask import Blueprint, current_app, jsonify, request
 from app.api.preferences_api import _parse_courses
 from app.scheduling.constraints import Evaluator, infeasible_report
 from app.scheduling.model import build_problem
+from app.scheduling import vocab
 from app.scheduling.normalize import normalize_document
 from app.scheduling.schema import DocumentError
 from app.scheduling.solvers import SOLVERS
@@ -111,13 +112,18 @@ def _solve(data, with_pinned):
         if not courses:
             raise ValueError("Thiếu 'courses'")
         k, algorithm, time_limit = _parse_options(data)
+        weights = vocab.validate_weights(data.get("weights"))
+        reviews_disabled = data.get("reviews_disabled", False)
+        if not isinstance(reviews_disabled, bool):
+            raise ValueError("'reviews_disabled' phải là true/false")
     except ValueError as exc:
         return {"error": str(exc)}, 400
 
     candidates, warnings, labels = _load_classes(current_app.db[CLASSES_COLLECTION], courses)
     try:
         pinned = _parse_pinned(data.get("pinned"), courses, labels) if with_pinned else {}
-        document = normalize_document(data["preferences"], list(candidates), candidates, data.get("review_stats"))
+        document = normalize_document(data["preferences"], list(candidates), candidates, data.get("review_stats"),
+                                      weights=weights, reviews_disabled=reviews_disabled)
         problem = build_problem(candidates, pinned)
     except DocumentError as exc:
         return {"error": str(exc)}, 400
@@ -132,7 +138,7 @@ def _solve(data, with_pinned):
         "unsupported": [item.to_dict() for item in document.unsupported],
         "warnings": warnings + document.warnings,
         "infeasible": [],
-        "meta": {"algorithm": algorithm},
+        "meta": {"algorithm": algorithm, "weights": weights or None},
     }
     if not candidates:
         return body, 200
@@ -209,6 +215,17 @@ _DOC = """
               description: Số review theo (môn, giảng viên, aspect); cần khi có ràng buộc review
               items:
                 type: object
+            weights:
+              type: object
+              description: "Trọng số theo request: {khoá CP-SAT: 1–10} thay trọng số cơ sở của vocab.py (teacher, review, class_group, day, start_period, end_period, start_time, end_time, relation, session, periods, language, subjects_per_day, subjects_per_session, periods_per_day, study_days, gap_periods, consecutive_periods, area, room, duration). high vẫn ×2, must vẫn là ràng buộc cứng"
+              additionalProperties:
+                type: integer
+                minimum: 1
+                maximum: 10
+              example: {teacher: 8, gap_periods: 3}
+            reviews_disabled:
+              type: boolean
+              description: true = sinh viên tắt lọc theo đánh giá; mọi ràng buộc review vào unsupported
             k:
               type: integer
               description: Số lịch trả về (1–10, mặc định 5)

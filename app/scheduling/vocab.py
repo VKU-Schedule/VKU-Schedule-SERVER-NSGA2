@@ -177,6 +177,40 @@ RELATION_MAX_COURSES = 4
 RELATION_OPPOSITES: FrozenSet[FrozenSet[str]] = frozenset({frozenset({"same_day", "different_day"})})
 
 # ---------------------------------------------------------------------------
+# Trọng số theo request (design.md mục 6.5): `weights` thay trọng số cơ sở ở trên
+# cho một lần xếp lịch. `high` vẫn nhân HIGH_MULTIPLIER, `must` vẫn là ràng buộc cứng.
+# MAX_WEIGHT * HIGH_MULTIPLIER = 20 nên P vẫn rất nhỏ so với HARD_SCALE (10^5).
+# ---------------------------------------------------------------------------
+
+MIN_WEIGHT = 1
+MAX_WEIGHT = 10
+
+
+def default_weights() -> Dict[str, int]:
+    """Khoá được override -> trọng số cơ sở (thuộc tính có trọng số, chỉ số, `relation`)."""
+    weights = {name: spec.weight for name, spec in ATTRIBUTES.items() if spec.weight is not None}
+    weights.update({name: spec.weight for name, spec in METRICS.items()})
+    weights["relation"] = RELATION_WEIGHT
+    return weights
+
+
+def validate_weights(raw) -> Dict[str, int]:
+    """`weights` của request -> dict đã kiểm tra. None/{} -> {}. Sai -> ValueError (400)."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("'weights' phải là object {khoá: số nguyên}")
+    keys = default_weights()
+    result = {}
+    for key, value in raw.items():
+        if key not in keys:
+            raise ValueError(f"'weights': khoá lạ '{key}', chỉ nhận {', '.join(sorted(keys))}")
+        if not isinstance(value, int) or isinstance(value, bool) or not MIN_WEIGHT <= value <= MAX_WEIGHT:
+            raise ValueError(f"'weights.{key}' phải là số nguyên từ {MIN_WEIGHT} đến {MAX_WEIGHT}")
+        result[key] = value
+    return result
+
+# ---------------------------------------------------------------------------
 # Tiết và giờ (design.md mục 7.1)
 # ---------------------------------------------------------------------------
 

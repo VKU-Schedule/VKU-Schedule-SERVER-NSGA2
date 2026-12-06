@@ -417,3 +417,71 @@ def test_vendored_schema_matches_spec():
     """app/text/llm/schema.json (kiểm output của model) phải trùng từng byte với docs/specs/json_v2/schema.json."""
     assert SCHEMA_PATH == ROOT / "app" / "text" / "llm" / "schema.json"
     assert filecmp.cmp(SCHEMA_PATH, ROOT / "docs" / "specs" / "json_v2" / "schema.json", shallow=False)
+
+
+# ------------------------------------------------------------ tuỳ chọn use_reviews / weights
+
+def test_use_reviews_false_skips_sa_and_review_service():
+    parser, clients = FakeParser(REVIEW_DOC), FakeClients()
+    response = client_for(parser, clients).post("/api/scheduling/schedule", json={
+        "courses": COURSES, "prompt": "Em thích giảng viên dạy dễ hiểu", "use_reviews": False})
+    assert response.status_code == 200
+    assert clients.calls["sa"] == [] and clients.calls["review"] == []
+    body, _ = clients.calls["schedule"][0]
+    assert body["reviews_disabled"] is True and "review_stats" not in body
+    pipeline = response.get_json()["pipeline"]
+    assert pipeline["review"] == {"enabled": False, "skipped": 2}
+    assert "sa" not in pipeline and "review_stats" not in pipeline
+
+
+def test_use_reviews_true_is_the_default_behaviour():
+    clients = FakeClients()
+    client_for(FakeParser(REVIEW_DOC), clients).post("/api/scheduling/schedule", json={
+        "courses": COURSES, "prompt": "x", "use_reviews": True})
+    assert clients.calls["sa"] == ["giảng viên dạy dễ hiểu"] and len(clients.calls["review"]) == 1
+    body, _ = clients.calls["schedule"][0]
+    assert "reviews_disabled" not in body
+
+
+def test_use_reviews_false_progress_has_no_review_steps():
+    app = create_app(parser=FakeParser(REVIEW_DOC), clients=FakeClients(), db=fake_db())
+    steps = []
+    with app.app_context():
+        app.pipeline.run(COURSES, "x", progress=steps.append, use_reviews=False)
+    assert steps == ["guardrail", "parse", "scheduler"]
+
+
+@pytest.mark.parametrize("extra, message", [
+    ({"use_reviews": "no"}, "use_reviews"),
+    ({"weights": [1]}, "weights"),
+    ({"weights": {"teacher": 11}}, "weights.teacher"),
+    ({"weights": {"teacher": 0}}, "weights.teacher"),
+    ({"weights": {"teacher": 2.5}}, "weights.teacher"),
+    ({"weights": {"course": 3}}, "khoá lạ"),
+])
+def test_bad_options_are_rejected(extra, message):
+    clients = FakeClients()
+    response = client_for(FakeParser(REVIEW_DOC), clients).post(
+        "/api/scheduling/schedule", json={"courses": COURSES, "prompt": "x", **extra})
+    assert response.status_code == 400 and message in response.get_json()["error"]
+    assert clients.calls["schedule"] == []
+
+
+def test_weights_are_forwarded_to_the_solver():
+    clients = FakeClients()
+    client_for(FakeParser(REVIEW_DOC), clients).post("/api/scheduling/schedule", json={
+        "courses": COURSES, "prompt": "x", "weights": {"teacher": 8, "day": 1}})
+    body, _ = clients.calls["schedule"][0]
+    assert body["weights"] == {"teacher": 8, "day": 1}
+
+
+def test_real_solver_reviews_disabled_and_weights():
+    client = client_for(FakeParser(REVIEW_DOC), StubHttpClients(), db=fake_db())
+    data = client.post("/api/scheduling/schedule", json={
+        "courses": COURSES, "prompt": "x", "use_reviews": False, "weights": {"day": 7}}).get_json()
+    reasons = {item["index"]: item["reason"] for item in data["unsupported"]}
+    assert reasons == {1: "Không áp dụng: bạn đã tắt lọc theo đánh giá (Review Service)",
+                       2: "Không áp dụng: bạn đã tắt lọc theo đánh giá (Review Service)"}
+    assert [(c["id"], c["weight"]) for c in data["constraints"]] == [(0, 7)]
+    assert data["meta"]["weights"] == {"day": 7}
+    assert data["pipeline"]["review"]["enabled"] is False

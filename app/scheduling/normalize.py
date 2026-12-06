@@ -538,6 +538,14 @@ def normalize_review(raw: Any) -> Tuple[ReviewTarget, List[str]]:
 NormalizedFilter = Dict[str, Any]
 
 LLM_UNSUPPORTED_REASON = "LLM không ánh xạ được"
+REVIEWS_DISABLED_REASON = "Không áp dụng: bạn đã tắt lọc theo đánh giá (Review Service)"
+
+
+def has_review(source: Any) -> bool:
+    """Ràng buộc thô có điều kiện `review` trong prefer/avoid."""
+    if not isinstance(source, dict):
+        return False
+    return any(isinstance(source.get(kind), dict) and "review" in source[kind] for kind in vocab.FILTER_KINDS)
 
 
 @dataclass
@@ -636,10 +644,11 @@ def _flatten_candidates(candidates: Any) -> List[Any]:
 
 class _ConstraintContext:
     def __init__(self, selected_courses: Sequence[str], classes: List[Any],
-                 review_stats: Optional[List[ReviewStat]] = None):
+                 review_stats: Optional[List[ReviewStat]] = None, weights: Optional[Dict[str, int]] = None):
         self.selected_courses = list(selected_courses)
         self.classes = classes
         self.review_stats = review_stats
+        self.weights = weights or {}
 
     def teachers(self, courses: Optional[FrozenSet[str]]) -> List[str]:
         return [
@@ -677,14 +686,17 @@ def _normalize_filter(where: str, items: List[Tuple[str, Any]], context: _Constr
     return result
 
 
-def _weight(kind: str, level: str, metric: Optional[str], keys: Iterable[str]) -> int:
-    """design.md mục 6.5 (D18), 17.2."""
+def _weight(kind: str, level: str, metric: Optional[str], keys: Iterable[str],
+            overrides: Optional[Dict[str, int]] = None) -> int:
+    """design.md mục 6.5 (D18), 17.2. `overrides` (trọng số theo request) thay trọng số cơ sở của vocab."""
+    overrides = overrides or {}
     if kind == "limit":
-        base = vocab.METRICS[metric].weight
+        base = overrides.get(metric, vocab.METRICS[metric].weight)
     elif kind == "relation":
-        base = vocab.RELATION_WEIGHT
+        base = overrides.get("relation", vocab.RELATION_WEIGHT)
     else:
-        base = max(vocab.ATTRIBUTES[name].weight for name in keys if vocab.ATTRIBUTES[name].weight is not None)
+        base = max(overrides.get(name, vocab.ATTRIBUTES[name].weight) for name in keys
+                   if vocab.ATTRIBUTES[name].weight is not None)
     return base * vocab.HIGH_MULTIPLIER if level == "high" else base
 
 
@@ -709,7 +721,7 @@ def _normalize_relation(parsed: ParsedConstraint, context: _ConstraintContext,
         id=parsed.index,
         kind="relation",
         level=constraint.level,
-        weight=_weight("relation", constraint.level, None, ()),
+        weight=_weight("relation", constraint.level, None, (), context.weights),
         source=parsed.source,
         relation=constraint.relation,
         courses=tuple(courses),
@@ -773,7 +785,7 @@ def _normalize_constraint(parsed: ParsedConstraint, context: _ConstraintContext,
         id=parsed.index,
         kind=kind,
         level=constraint.level,
-        weight=_weight(kind, constraint.level, constraint.limit, keys),
+        weight=_weight(kind, constraint.level, constraint.limit, keys, context.weights),
         source=parsed.source,
         condition=condition,
         metric=constraint.limit,
@@ -828,7 +840,8 @@ def _apply_exceptions(constraints: List[NormalizedConstraint], warnings: List[st
 
 
 def normalize_document(doc: Any, selected_courses: Optional[Sequence[str]] = None,
-                       candidates: Any = None, review_stats: Any = None) -> NormalizedDocument:
+                       candidates: Any = None, review_stats: Any = None, weights: Optional[Dict[str, int]] = None,
+                       reviews_disabled: bool = False) -> NormalizedDocument:
     """Validate (nếu cần) và chuẩn hoá tài liệu ưu tiên v2.
 
     - `doc`: `ParsedDocument`, hoặc JSON thô (sẽ được `parse_document`).
@@ -836,18 +849,28 @@ def normalize_document(doc: Any, selected_courses: Optional[Sequence[str]] = Non
     - `candidates`: các lớp ứng viên (`ClassInfo` hoặc dict), dạng list hoặc dict môn -> list lớp.
     - `review_stats`: số liệu review theo (môn, giảng viên, aspect) do gateway gửi (design.md mục 17.1).
       Thiếu thì mọi ràng buộc `review` vào `unsupported`.
+    - `weights`: trọng số theo request (đã qua `vocab.validate_weights`), thay trọng số cơ sở.
+    - `reviews_disabled`: sinh viên tắt lọc theo đánh giá: mọi ràng buộc `review` vào `unsupported`
+      với lý do `REVIEWS_DISABLED_REASON`.
     """
     parsed = doc if isinstance(doc, ParsedDocument) else parse_document(doc)
     classes = _flatten_candidates(candidates)
     if selected_courses is None:
         selected_courses = list(dict.fromkeys(_get(cls, "course_name") for cls in classes))
     stats, stats_warnings = parse_review_stats(review_stats)
-    context = _ConstraintContext(selected_courses, classes, stats)
+    context = _ConstraintContext(selected_courses, classes, stats, weights)
 
     result = NormalizedDocument(version=parsed.version, warnings=list(parsed.warnings) + stats_warnings,
                                 review_stats=stats or [])
     unsupported = list(parsed.unsupported)
-    for item in parsed.constraints:
+    constraints = parsed.constraints
+    if reviews_disabled:
+        unsupported = [UnsupportedItem(index=entry.index, source=entry.source, reason=REVIEWS_DISABLED_REASON)
+                       if has_review(entry.source) else entry for entry in unsupported]
+        unsupported += [UnsupportedItem(index=item.index, source=item.source, reason=REVIEWS_DISABLED_REASON)
+                        for item in constraints if has_review(item.source)]
+        constraints = [item for item in constraints if not has_review(item.source)]
+    for item in constraints:
         constraint_warnings: List[str] = []
         try:
             normalized = _normalize_constraint(item, context, constraint_warnings)

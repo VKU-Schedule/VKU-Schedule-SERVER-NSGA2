@@ -227,6 +227,8 @@ Ràng buộc 1 cụ thể hơn ràng buộc 0 và cùng nhóm `{session}`. Vì v
 | Nhịp học | `gap_periods`, `consecutive_periods` | 1 |
 | Quan hệ hai môn | `relation` (17.2) | 3 |
 
+- **Trọng số theo request.** Request xếp lịch (`POST /api/v2/schedule|reschedule`, job `POST /api/scheduling/jobs`) có thể gửi `weights` = `{khoá: số nguyên 1–10}` với khoá là tên thuộc tính / chỉ số ở bảng trên hoặc `relation`. Giá trị gửi lên thay trọng số cơ sở cho lần chạy đó; quy tắc lấy lớn nhất và nhân 2 cho `high` giữ nguyên; `must` vẫn tính vào H. Trọng số lớn nhất 10 × 2 = 20 nên P vẫn rất nhỏ so với hệ số 10⁵ của H. Đây là bước "Cấu hình trọng số" của Student FE (`vocab.validate_weights`, `normalize._weight`).
+
 ### 6.6 `must` và trùng lịch
 
 - **Trùng lịch luôn bị cấm.** Hai lớp trùng lịch khi cùng thứ và có tiết giao nhau (không xét `Tuần học`). Không lịch nào bị trùng lịch được trả về.
@@ -1064,18 +1066,22 @@ Từ ví dụ thứ hai trở đi, `version` được lược bỏ (mặc địn
 
 ### 17.1 Thuộc tính `review`
 
-**Phạm vi của repo này.** Repo chỉ nhận JSON đã được parse từ văn bản, rồi chuẩn hoá, validate và chạy thuật toán. Repo **không** gọi SA service, Review service hay LLM. Mọi dữ liệu lấy từ các service đó do bên gọi (gateway) chuẩn bị và gửi kèm request.
+**Phạm vi của phần chuẩn hoá / thuật toán** (`app/scheduling/`). Phần này chỉ nhận JSON đã được parse từ văn bản, rồi chuẩn hoá, validate và chạy thuật toán; nó **không** gọi SA service, Review service hay LLM. Dữ liệu từ các service đó do text pipeline (`app/text/pipeline.py`, trước đây là gateway / Text Processing Service) chuẩn bị và gửi kèm request.
 
 **Luồng dữ liệu.**
 
 ```
 Văn bản ─► Module LLM ─► {"review": {"phrase": ...}}
                               │
-              Gateway gọi SA /predict(phrase), điền aspect + sentiment;
-              lấy số liệu review theo giảng viên từ Review service
-                              │
-                              ▼
-        Repo này: chuẩn hoá ─► validate ─► thuật toán (dùng review_stats)
+      use_reviews = true (mặc định):                 use_reviews = false:
+      pipeline gọi SA /predict(phrase), điền          không gọi SA / Review;
+      aspect + sentiment; lấy review_stats            gửi reviews_disabled = true
+      theo giảng viên từ Review service                        │
+                              │                                │
+                              ▼                                ▼
+        app/scheduling: chuẩn hoá ─► validate ─► thuật toán (dùng review_stats)
+                                    (reviews_disabled: review vào unsupported,
+                                     lý do "bạn đã tắt lọc theo đánh giá")
 ```
 
 **JSON mà repo này nhận.** `review` là thuộc tính của Filter, chỉ dùng trong `prefer` / `avoid`, không dùng trong `scope`. Giá trị là object:

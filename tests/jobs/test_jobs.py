@@ -113,6 +113,9 @@ def test_preferences_as_json_string_and_ignored_for_schedule(store):
     ({"courses": COURSES, "prompt": "x", "type": "other"}, "'type' phải là 'schedule' hoặc 'reschedule'"),
     ({"type": "reschedule", "courses": COURSES, "pinned": "x", "prompt": "x"}, "'pinned' phải là mảng"),
     ({"type": "reschedule", "courses": COURSES, "pinned": [], "preferences": "{bad"}, "'preferences' không phải JSON hợp lệ"),
+    ({**BODY, "use_reviews": "yes"}, "'use_reviews' phải là true/false"),
+    ({**BODY, "weights": {"teacher": 11}}, "'weights.teacher' phải là số nguyên từ 1 đến 10"),
+    ({**BODY, "weights": "teacher=5"}, "'weights' phải là object {khoá: số nguyên}"),
 ])
 def test_bad_body_is_rejected_before_queueing(store, body, message):
     _, client = make(store)
@@ -315,3 +318,34 @@ def test_runner_logs_job_lifecycle(store, caplog):
     assert any(f"job {job_id} queued" in m for m in messages)
     assert any(f"job {job_id} succeeded" in m for m in messages)
     assert isinstance(app.job_runner, JobRunner)
+
+
+# ------------------------------------------------------------------ tuỳ chọn use_reviews / weights
+def test_job_options_are_stored_passed_and_returned(store):
+    clients = FakeClients()
+    app, client = make(store, clients=clients, executor=ManualExecutor())
+    steps = []
+    original = store.set_step
+    store.set_step = lambda job_id, step: (steps.append(step), original(job_id, step))
+    job_id = submit(client, {**BODY, "use_reviews": False, "weights": {"teacher": 8}}).get_json()["id"]
+    app.job_runner.executor.run_all()
+    assert steps == ["guardrail", "parse", "scheduler"]
+    assert clients.calls["sa"] == [] and clients.calls["review"] == []
+    body, _ = clients.calls["schedule"][0]
+    assert body["weights"] == {"teacher": 8} and body["reviews_disabled"] is True
+    job = client.get(f"/api/scheduling/jobs/{job_id}", headers=STUDENT).get_json()
+    assert job["use_reviews"] is False and job["weights"] == {"teacher": 8}
+    assert job["result"]["pipeline"]["review"]["enabled"] is False
+    summary = client.get("/api/admin/scheduling/jobs", headers=ADMIN).get_json()["items"][0]
+    assert summary["use_reviews"] is False and summary["weights"] == {"teacher": 8}
+
+
+def test_job_options_default_and_old_jobs(store):
+    _, client = make(store)
+    job_id = submit(client).get_json()["id"]
+    job = client.get(f"/api/scheduling/jobs/{job_id}", headers=STUDENT).get_json()
+    assert job["use_reviews"] is True and job["weights"] is None
+    # job tạo trước khi có 2 field này
+    store.collection.update_one({"_id": job_id}, {"$unset": {"use_reviews": "", "weights": ""}})
+    job = client.get(f"/api/scheduling/jobs/{job_id}", headers=STUDENT).get_json()
+    assert job["use_reviews"] is True and job["weights"] is None

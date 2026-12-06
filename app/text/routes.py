@@ -24,6 +24,16 @@ _COURSES_SCHEMA = """
               type: string
               description: Yêu cầu bằng tiếng Việt
               example: "Em muốn học buổi sáng, không học thứ 7, thích giảng viên dạy dễ hiểu"
+            use_reviews:
+              type: boolean
+              default: true
+              description: "false = không gọi SA / Review Service; ràng buộc review vào unsupported"
+            weights:
+              type: object
+              description: "Trọng số CP-SAT theo request {khoá: 1–10} (xem POST /api/v2/schedule)"
+              additionalProperties:
+                type: integer
+              example: {teacher: 8}
 """
 
 _RESPONSES = """
@@ -66,7 +76,8 @@ def _run(fn):
 def schedule():
     def run():
         data = _body()
-        return current_app.pipeline.run(data.get("courses"), data.get("prompt"))
+        return current_app.pipeline.run(data.get("courses"), data.get("prompt"),
+                                        use_reviews=data.get("use_reviews"), weights=data.get("weights"))
     return _run(run)
 
 
@@ -75,7 +86,8 @@ def reschedule():
     def run():
         data = _body()
         return current_app.pipeline.run(data.get("courses"), data.get("prompt"),
-                                        pinned=data.get("pinned") or [], preferences=data.get("preferences"))
+                                        pinned=data.get("pinned") or [], preferences=data.get("preferences"),
+                                        use_reviews=data.get("use_reviews"), weights=data.get("weights"))
     return _run(run)
 
 

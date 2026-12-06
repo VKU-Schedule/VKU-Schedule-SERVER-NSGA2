@@ -90,6 +90,9 @@ def test_unsatisfiable_must_is_reported(client):
     ({"courses": COURSES, "preferences": PREFERENCES, "algorithm": "x"}, "'algorithm'"),
     ({"courses": COURSES, "preferences": PREFERENCES, "k": 0}, "'k'"),
     ({"courses": COURSES, "preferences": {"foo": 1}}, ""),
+    ({"courses": COURSES, "preferences": PREFERENCES, "weights": {"teacher": 0}}, "'weights.teacher'"),
+    ({"courses": COURSES, "preferences": PREFERENCES, "weights": {"foo": 3}}, "khoá lạ 'foo'"),
+    ({"courses": COURSES, "preferences": PREFERENCES, "reviews_disabled": "x"}, "'reviews_disabled'"),
 ])
 def test_bad_requests(client, body, message):
     response = client.post("/api/v2/schedule", json=body)
@@ -105,3 +108,10 @@ def test_unknown_course_is_a_warning(client):
     body = post(client, courses=COURSES + [{"name": "Môn không có"}]).get_json()
     assert "Không tìm thấy lớp nào của môn 'Môn không có'" in body["warnings"]
     assert body["schedules"]
+
+
+def test_weights_and_reviews_disabled(client):
+    body = post(client, review_stats=REVIEW_STATS, weights={"teacher": 9}, reviews_disabled=True).get_json()
+    assert body["meta"]["weights"] == {"teacher": 9}
+    review_ids = [u["index"] for u in body["unsupported"] if "tắt lọc theo đánh giá" in u["reason"]]
+    assert review_ids == [4] and 4 not in [c["id"] for c in body["constraints"]]
