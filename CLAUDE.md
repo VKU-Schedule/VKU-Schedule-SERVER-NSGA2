@@ -68,6 +68,7 @@ Text pipeline settings (`app/text/settings.py`, all optional):
 | `MODEL_ID` | `conanWinner/vku-schedule-qwen3-0.6b` | HF model, prompt → JSON v2 |
 | `HF_TOKEN` | — | only for a private model repo |
 | `DEVICE`, `MAX_NEW_TOKENS` | cuda if available / 640 (Qwen) | generation |
+| `MODEL_DTYPE` | float16 on cuda, float32 on cpu (Dockerfile and root compose set `bfloat16`) | weight dtype; `bfloat16` halves CPU RAM (~1.2 GB instead of ~2.4 GB) |
 | `GUARDRAILS_URL` | `http://guardrails:8002` | `POST /api/validate`; down → continue with `pipeline.guardrail.checked = false` |
 | `SA_MODEL_URL` | `http://review-service:8083` | `POST /predict` (SA now lives in Review Service) |
 | `REVIEW_SERVICE_URL` | `http://review-service:8083` | `GET /internal/reviews/lecturer-stats` |

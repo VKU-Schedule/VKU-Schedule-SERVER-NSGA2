@@ -96,7 +96,8 @@ def main():
     log.info("Loading model %s...", Config.MODEL_ID)
     try:
         parser = ScheduleParser(Config.MODEL_ID, token=Config.HF_TOKEN, device=Config.DEVICE,
-                                max_new_tokens=Config.MAX_NEW_TOKENS).load()
+                                max_new_tokens=Config.MAX_NEW_TOKENS,
+                                dtype=Config.MODEL_DTYPE).load()
     except Exception as exc:  # noqa: BLE001 — sai token / không tải được model thì dừng hẳn
         print(f"Failed to load model {Config.MODEL_ID}: {exc}", file=sys.stderr)
         sys.exit(1)

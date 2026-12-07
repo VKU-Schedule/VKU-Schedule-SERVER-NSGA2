@@ -24,12 +24,13 @@ class ModelBusy(Exception):
 
 
 class ScheduleParser:
-    def __init__(self, model_id, token=None, device=None, max_new_tokens=None, num_beams=None):
+    def __init__(self, model_id, token=None, device=None, max_new_tokens=None, num_beams=None, dtype=None):
         self.model_id = model_id
         self.token = token or None
         self.device = device
         self.max_new_tokens = max_new_tokens
         self.num_beams = num_beams
+        self.dtype = dtype
         self.model = None
         self.tokenizer = None
         self.causal = None
@@ -44,7 +45,10 @@ class ScheduleParser:
         from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForSeq2SeqLM, AutoTokenizer
 
         device = self.device or ("cuda" if torch.cuda.is_available() else "cpu")
-        dtype = torch.float16 if device == "cuda" else torch.float32
+        if self.dtype:
+            dtype = getattr(torch, self.dtype)
+        else:
+            dtype = torch.float16 if device == "cuda" else torch.float32
         config = AutoConfig.from_pretrained(self.model_id, token=self.token)
         self.causal = not getattr(config, "is_encoder_decoder", False)
         cls = AutoModelForCausalLM if self.causal else AutoModelForSeq2SeqLM
