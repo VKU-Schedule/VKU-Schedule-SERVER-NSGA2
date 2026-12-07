@@ -18,6 +18,9 @@ class Config:
     HF_TOKEN = os.environ.get("HF_TOKEN") or None
     DEVICE = os.environ.get("DEVICE") or None              # mặc định: cuda nếu có, không thì cpu
     MAX_NEW_TOKENS = _int("MAX_NEW_TOKENS", None)          # mặc định: 640 (Qwen) / 800 (ViT5)
+    # Kiểu số của trọng số: float32 | bfloat16 | float16. Mặc định: float16 trên cuda, float32 trên cpu.
+    # bfloat16 trên cpu dùng nửa RAM so với float32 (Qwen3-0.6B: ~1,2 GB thay vì ~2,4 GB).
+    MODEL_DTYPE = os.environ.get("MODEL_DTYPE") or None
 
     # Các service trong luồng xếp lịch
     GUARDRAILS_URL = os.environ.get("GUARDRAILS_URL", "http://guardrails:8002").rstrip("/")
