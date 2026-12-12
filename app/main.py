@@ -96,11 +96,14 @@ def main():
     log.info("Loading model %s...", Config.MODEL_ID)
     try:
         parser = ScheduleParser(Config.MODEL_ID, token=Config.HF_TOKEN, device=Config.DEVICE,
-                                max_new_tokens=Config.MAX_NEW_TOKENS).load()
-    except Exception as exc:  # noqa: BLE001 — sai token / không tải được model thì dừng hẳn
+                                max_new_tokens=Config.MAX_NEW_TOKENS, backend=Config.MODEL_BACKEND,
+                                model_file=Config.MODEL_FILE, n_threads=Config.MODEL_THREADS,
+                                n_ctx=Config.MODEL_CTX).load()
+    except Exception as exc:  # noqa: BLE001 — sai token / không tải được model / thiếu thư viện thì dừng hẳn
         print(f"Failed to load model {Config.MODEL_ID}: {exc}", file=sys.stderr)
         sys.exit(1)
-    log.info("Model loaded on %s (%s)", parser.device, "causal" if parser.causal else "seq2seq")
+    log.info("Model loaded: backend=%s file=%s device=%s threads=%s (%s)", parser.backend, parser.model_file,
+             parser.device, parser.n_threads, "causal" if parser.causal else "seq2seq")
 
     job_store = JobStore(db[Config.JOBS_COLLECTION])
     job_store.ensure_indexes()

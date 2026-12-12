@@ -238,7 +238,8 @@ def test_model_not_loaded_returns_503():
 
 def test_health_and_old_route_removed():
     client = client_for(FakeParser(), FakeClients())
-    assert client.get("/health").get_json() == {"status": "ok", "model_loaded": True, "model_id": "fake/model"}
+    assert client.get("/health").get_json() == {"status": "ok", "model_loaded": True, "model_id": "fake/model",
+                                                "model_backend": None, "model_file": None}
     assert client.post("/api/convert", json={}).status_code == 404
 
 

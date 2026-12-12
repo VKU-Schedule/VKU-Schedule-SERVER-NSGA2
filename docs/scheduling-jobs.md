@@ -1,6 +1,6 @@
 # Job xếp lịch bất đồng bộ và lịch sử các lần gọi
 
-Xếp lịch từ prompt mất vài giây tới vài chục giây (model Qwen chạy CPU, mỗi lần một câu) nên FE không giữ kết nối chờ nữa:
+Xếp lịch từ prompt mất vài giây tới vài chục giây (model Qwen GGUF chạy CPU bằng llama.cpp, mỗi lần một câu) nên FE không giữ kết nối chờ nữa:
 
 1. FE gửi `POST /api/scheduling/jobs` và nhận ngay `202 {id, ...}`.
 2. Job chạy nền trong Scheduling Service.
