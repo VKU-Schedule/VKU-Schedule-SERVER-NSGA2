@@ -249,6 +249,7 @@ Ràng buộc 1 cụ thể hơn ràng buộc 0 và cùng nhóm `{session}`. Vì v
 
 - Lớp có giá trị không xác định với một thuộc tính bị loại khỏi S_c của mọi ràng buộc dùng thuộc tính đó, dù ở điều kiện hay phạm vi.
 - Lớp không có lịch không trùng lịch với lớp nào, và không được tính trong các chỉ số thời gian (`subjects_per_day`, `gap_periods`…).
+- Vì vậy lớp không có lịch là lựa chọn "né" được mọi ràng buộc thời gian. Khi dựng bài toán (`build_problem`), môn không ghim có ít nhất một lớp có lịch thì bỏ các lớp không có lịch của môn đó; môn chỉ có lớp không lịch (đồ án, khoá luận…) và môn ghim giữ nguyên.
 
 ### 6.8 Tuyến tính hoá (ghi chú cho Phần B)
 
