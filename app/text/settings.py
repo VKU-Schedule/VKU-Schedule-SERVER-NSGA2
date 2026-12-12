@@ -13,10 +13,16 @@ def _float(name, default):
 
 class Config:
     """Cấu hình luồng prompt -> lịch (biến môi trường). Port / debug của server: xem app/main.py."""
-    # Model chuyển câu -> JSON v2 (VKU-Schedule-TRAIN-MODEL, repo Hugging Face)
-    MODEL_ID = os.environ.get("MODEL_ID", "conanWinner/vku-schedule-qwen3-0.6b")
+    # Model chuyển câu -> JSON v2 (VKU-Schedule-TRAIN-MODEL, repo Hugging Face). Mặc định bản GGUF Q8_0 chạy bằng
+    # llama-cpp-python (không cần torch). Repo transformers (conanWinner/vku-schedule-qwen3-0.6b) cần cài thêm
+    # torch + transformers (không có trong image Docker).
+    MODEL_ID = os.environ.get("MODEL_ID", "conanWinner/vku-schedule-qwen3-0.6b-GGUF")
+    MODEL_BACKEND = os.environ.get("MODEL_BACKEND") or None  # llama_cpp | transformers; trống: có "gguf" -> llama_cpp
+    MODEL_FILE = os.environ.get("MODEL_FILE") or None        # file trong repo GGUF (glob), mặc định *Q8_0.gguf
+    MODEL_THREADS = _int("MODEL_THREADS", None)            # llama_cpp: số luồng CPU, mặc định os.cpu_count()
+    MODEL_CTX = _int("MODEL_CTX", 4096)                    # llama_cpp: ngữ cảnh (câu tối đa 2000 ký tự + 640 token ra)
     HF_TOKEN = os.environ.get("HF_TOKEN") or None
-    DEVICE = os.environ.get("DEVICE") or None              # mặc định: cuda nếu có, không thì cpu
+    DEVICE = os.environ.get("DEVICE") or None              # transformers: cuda nếu có; llama_cpp: cpu, cuda/metal = GPU
     MAX_NEW_TOKENS = _int("MAX_NEW_TOKENS", None)          # mặc định: 640 (Qwen) / 800 (ViT5)
 
     # Các service trong luồng xếp lịch

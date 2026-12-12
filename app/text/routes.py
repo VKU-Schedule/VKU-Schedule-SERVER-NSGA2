@@ -174,11 +174,13 @@ def health_check():
       - Health
     responses:
       200:
-        description: "{status, model_loaded, model_id}"
+        description: "{status, model_loaded, model_id, model_backend, model_file}"
     """
     parser = current_app.pipeline.parser
     return jsonify({
         "status": "ok",
         "model_loaded": bool(parser and parser.loaded),
         "model_id": parser.model_id if parser else None,
+        "model_backend": getattr(parser, "backend", None),
+        "model_file": getattr(parser, "model_file", None),
     })

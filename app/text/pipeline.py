@@ -209,7 +209,8 @@ class SchedulingPipeline:
         except ModelBusy:
             raise PipelineError(503, {"error": "model_busy",
                                       "message": "Hệ thống đang xử lý nhiều yêu cầu, vui lòng thử lại sau ít phút"})
-        info["parser"] = {"model": self.parser.model_id, "steps": result["steps"], "seconds": result["seconds"]}
+        info["parser"] = {"model": self.parser.model_id, "backend": getattr(self.parser, "backend", None),
+                          "steps": result["steps"], "seconds": result["seconds"]}
         if not result["ok"]:
             doc, dropped = salvage(result.get("raw"), prompt)
             if doc is not None:
