@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from app.scheduling import vocab
 from app.text.clients import UpstreamError
 from app.text.llm.parser import ModelBusy
+from app.text.llm.postprocess import first_json, repair
 
 _EMPTY_SUB_TOPICS = {"", "null", "none", "undefined"}
 
@@ -125,6 +126,41 @@ def review_conditions(doc):
     return found
 
 
+def salvage(raw, sentence):
+    """Output của model sai schema chỉ ở vài ràng buộc (vd. tự bịa chỉ số `gap_days`) -> vẫn dùng phần còn lại.
+
+    `repair()` (vendored, giữ nguyên như repo train) loại cả tài liệu khi một ràng buộc sai. Ở đây kiểm từng
+    ràng buộc bằng chính `repair()`; ràng buộc hợp lệ được dọn như thường, ràng buộc sai được gắn lại nguyên văn
+    ở cuối để solver (`parse_document`) đưa vào `unsupported` kèm lý do, sinh viên thấy ở mục "Chưa hỗ trợ".
+    -> (doc, số ràng buộc sai) hoặc (None, 0) khi không cứu được (không phải JSON / không còn ràng buộc hợp lệ).
+    """
+    if not isinstance(raw, str):
+        return None, 0
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.strip("`").removeprefix("json").strip()
+    try:
+        doc = json.loads(first_json(text))
+    except ValueError:
+        return None, 0
+    if not isinstance(doc, dict) or not isinstance(doc.get("constraints"), list):
+        return None, 0
+    valid, invalid = [], []
+    for constraint in doc["constraints"]:
+        one, _ = repair({"version": "2.0", "constraints": [constraint]}, sentence)
+        (valid if one is not None else invalid).append(constraint)
+    if not valid or not invalid:
+        return None, 0
+    base = {"version": "2.0", "constraints": valid}
+    if isinstance(doc.get("unsupported"), list):
+        base["unsupported"] = doc["unsupported"]
+    cleaned, _ = repair(base, sentence)
+    if cleaned is None:
+        return None, 0
+    cleaned["constraints"].extend(copy.deepcopy(invalid))
+    return cleaned, len(invalid)
+
+
 class SchedulingPipeline:
     def __init__(self, parser, clients, config):
         self.parser = parser
@@ -161,7 +197,7 @@ class SchedulingPipeline:
             warnings.append(result["message"])
 
     # -------------------------------------------------------------- bước 2-3
-    def parse_prompt(self, prompt, info, deadline=None):
+    def parse_prompt(self, prompt, info, deadline=None, warnings=None):
         if self.parser is None or not self.parser.loaded:
             raise PipelineError(503, {"error": "model_not_loaded", "message": "Model đang được nạp, thử lại sau"})
         left = self._left(deadline)
@@ -175,6 +211,15 @@ class SchedulingPipeline:
                                       "message": "Hệ thống đang xử lý nhiều yêu cầu, vui lòng thử lại sau ít phút"})
         info["parser"] = {"model": self.parser.model_id, "steps": result["steps"], "seconds": result["seconds"]}
         if not result["ok"]:
+            doc, dropped = salvage(result.get("raw"), prompt)
+            if doc is not None:
+                info["parser"]["steps"] = result["steps"] + ["salvaged"]
+                info["parser"]["salvaged"] = dropped
+                log.info("parse salvaged: %d invalid constraint(s) moved to unsupported", dropped)
+                if warnings is not None:
+                    warnings.append(f"Hệ thống chưa hiểu {dropped} ý trong yêu cầu, các ý này nằm ở mục "
+                                    "\"Chưa hỗ trợ\"; lịch được xếp theo các ý còn lại")
+                return doc
             raise PipelineError(422, {
                 "error": "parse_failed",
                 "message": "Hệ thống chưa hiểu yêu cầu này, vui lòng diễn đạt lại rõ hơn",
@@ -266,7 +311,7 @@ class SchedulingPipeline:
             with self._step("guardrail", progress):
                 self.check_prompt(prompt, info, warnings, deadline)
             with self._step("parse", progress):
-                doc = self.parse_prompt(prompt, info, deadline)
+                doc = self.parse_prompt(prompt, info, deadline, warnings)
 
         body = {"courses": courses, "preferences": doc, "k": self.config.SCHEDULE_K,
                 "algorithm": self.config.SCHEDULER_ALGORITHM, "time_limit": self.config.SCHEDULER_TIME_LIMIT}
@@ -301,6 +346,6 @@ class SchedulingPipeline:
     def parse_only(self, prompt):
         """Chỉ bước 2-5 (không Guardrail, không xếp lịch): để debug model."""
         info, warnings = {}, []
-        doc = self.parse_prompt(prompt, info)
+        doc = self.parse_prompt(prompt, info, warnings=warnings)
         self.enrich_reviews(doc, info, warnings)
         return {"ok": True, "doc": doc, "warnings": warnings, "pipeline": info}
