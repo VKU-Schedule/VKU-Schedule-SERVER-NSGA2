@@ -149,6 +149,8 @@ def build_problem(candidates: Dict[str, Sequence[Any]],
 
     `pinned`: môn -> `class_index` của lớp đã đăng ký (reschedule). Môn ghim chỉ còn lớp đó;
     không tìm thấy lớp thì ném ValueError.
+
+    Môn không ghim có ít nhất một lớp có lịch thì bỏ các lớp không có lịch của môn đó.
     """
     courses: List[str] = []
     options: List[List[ClassView]] = []
@@ -163,6 +165,10 @@ def build_problem(candidates: Dict[str, Sequence[Any]],
                 continue
             seen.add(view.identity())
             views.append(view)
+        if course not in pinned and any(view.scheduled for view in views):
+            # Lớp không có lịch (đồ án, lớp ESIT, `Thứ _`…) không chịu ràng buộc thời gian nào (6.7),
+            # nên solver hay chọn chúng để "né" ràng buộc. Môn còn lớp có lịch thì chỉ xét các lớp đó.
+            views = [view for view in views if view.scheduled]
         if course in pinned:
             wanted = str(pinned[course]).strip()
             wanted_group = class_group_number(wanted)

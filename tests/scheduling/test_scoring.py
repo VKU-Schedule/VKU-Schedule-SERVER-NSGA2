@@ -56,9 +56,24 @@ def test_unknown_area_is_out_of_scope():
 
 
 def test_unscheduled_class_is_out_of_time_scope():
+    # Môn chỉ còn lớp không lịch (ví dụ ghim lớp "Thứ _"): lớp đó nằm ngoài S_c
+    ev = evaluator([{"avoid": {"day": "thứ 6"}}], only(JAVA), pinned={JAVA: "3"})
+    assert ev.evaluate([0]).soft == 0
     ev = evaluator([{"avoid": {"day": "thứ 6"}}], only(JAVA))
-    assert ev.evaluate(pick(ev, **{JAVA: "3"})).soft == 0     # lớp "Thứ _"
     assert ev.evaluate(pick(ev, **{JAVA: "1"})).soft == 3
+
+
+def test_unscheduled_classes_dropped_when_course_has_scheduled_ones():
+    problem = build_problem(only(JAVA))
+    assert problem.options[0] and all(view.scheduled for view in problem.options[0])
+    assert "3" not in {view.class_index for view in problem.options[0]}   # lớp "Thứ _"
+
+
+def test_unscheduled_classes_kept_when_course_has_no_scheduled_one():
+    candidates = {"Đồ án": [_cls("Đồ án", "1", "ThS.A B", "Thứ _", []),
+                            _cls("Đồ án", "2", "ThS.C D", "Thứ _", [])]}
+    problem = build_problem(candidates)
+    assert len(problem.options[0]) == 2 and not any(view.scheduled for view in problem.options[0])
 
 
 def test_avoid_periods_uses_touch_rule():
