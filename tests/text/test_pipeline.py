@@ -13,6 +13,7 @@ from app.model.Class_Info import ClassInfo
 from app.text.clients import SchedulerRejected, ServiceClients, UpstreamError
 from app.text.llm.parser import ModelBusy
 from app.text.llm.postprocess import SCHEMA_PATH, repair
+from app.text.pipeline import salvage
 from app.text.settings import Config
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,15 +65,16 @@ class FakeParser:
     model_id = "fake/model"
     loaded = True
 
-    def __init__(self, doc=None, ok=True):
-        self.doc, self.ok, self.calls = doc, ok, []
+    def __init__(self, doc=None, ok=True, raw=""):
+        self.doc, self.ok, self.calls, self.raw = doc, ok, [], raw
 
     def parse(self, sentence, wait=None):
         self.calls.append(sentence)
         self.wait = wait
         if isinstance(self.doc, Exception):
             raise self.doc
-        return {"ok": self.ok, "doc": copy.deepcopy(self.doc) if self.ok else None, "steps": ["greedy"], "raw": "", "seconds": 0.1}
+        return {"ok": self.ok, "doc": copy.deepcopy(self.doc) if self.ok else None, "steps": ["greedy"] + ([] if self.ok else ["schema_invalid"]),
+                "raw": self.raw, "seconds": 0.1}
 
 
 class FakeClients:
@@ -485,3 +487,57 @@ def test_real_solver_reviews_disabled_and_weights():
     assert [(c["id"], c["weight"]) for c in data["constraints"]] == [(0, 7)]
     assert data["meta"]["weights"] == {"day": 7}
     assert data["pipeline"]["review"]["enabled"] is False
+
+
+# Output thật của model cho câu trong job 36dc1870 (2026-12-12): `gap_days` không có trong schema.
+GAP_DAYS_RAW = ('{"version":"2.0","constraints":[{"limit":"study_days","max":1},{"prefer":{"session":"sáng"}},'
+                '{"prefer":{"teacher":"Trọng"}},{"limit":"gap_days","min":1},{"avoid":{"day":"thứ 7"}},'
+                '{"limit":"subjects_per_day","max":3}]}')
+
+
+def test_salvage_keeps_valid_constraints_and_appends_invalid_ones():
+    doc, dropped = salvage(GAP_DAYS_RAW, "nên có nghỉ 1 ngày giữa tuần")
+    assert dropped == 1
+    assert [c.get("limit") for c in doc["constraints"]] == [
+        "study_days", None, None, None, "subjects_per_day", "gap_days"]
+
+
+@pytest.mark.parametrize("raw", [
+    "",
+    "không phải JSON",
+    '{"constraints": [',
+    '{"version":"2.0","constraints":[{"limit":"gap_days","min":1}]}',  # không còn ràng buộc hợp lệ
+    '{"version":"2.0","constraints":[{"prefer":{"day":"thứ 2"}}]}',  # không có gì để cứu
+])
+def test_salvage_gives_up(raw):
+    assert salvage(raw, "x") == (None, 0)
+
+
+def test_salvage_repairs_valid_constraints_like_postprocess():
+    raw = '{"constraints":[{"prefer":{"start_time":{"min":"8h"}},"level":"normal"},{"limit":"gap_days","min":1}]}'
+    doc, dropped = salvage(raw, "x")
+    assert dropped == 1 and doc["constraints"][0] == {"prefer": {"start_time": {"min": "08:00"}}}
+
+
+def test_partly_invalid_model_output_still_schedules_with_warning():
+    parser, clients = FakeParser(ok=False, raw=GAP_DAYS_RAW), FakeClients()
+    response = client_for(parser, clients).post("/api/scheduling/schedule",
+                                                json={"courses": COURSES, "prompt": "Tôi thích học buổi sáng"})
+    assert response.status_code == 200
+    data = response.get_json()
+    sent = clients.calls["schedule"][0][0]["preferences"]
+    assert len(sent["constraints"]) == 6 and sent["constraints"][-1] == {"limit": "gap_days", "min": 1}
+    assert data["pipeline"]["parser"]["steps"] == ["greedy", "schema_invalid", "salvaged"]
+    assert data["pipeline"]["parser"]["salvaged"] == 1
+    assert any("Chưa hỗ trợ" in w for w in data["warnings"])
+
+
+def test_real_solver_reports_salvaged_constraint_as_unsupported():
+    client = client_for(FakeParser(ok=False, raw=GAP_DAYS_RAW), StubHttpClients(), db=fake_db())
+    response = client.post("/api/scheduling/schedule", json={"courses": COURSES, "prompt": "Tôi thích học buổi sáng"})
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["schedules"]
+    # "Trọng" không dạy lớp nào trong dữ liệu test nên cũng vào unsupported (normalize như mọi khi)
+    assert [u["source"] for u in data["unsupported"]] == [{"prefer": {"teacher": "Trọng"}}, {"limit": "gap_days", "min": 1}]
+    assert len(data["constraints"]) == 4
